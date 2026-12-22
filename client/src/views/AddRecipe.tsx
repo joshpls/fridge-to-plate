@@ -1,4 +1,4 @@
-import React, { useState, useEffect, type SubmitEvent, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -34,11 +34,12 @@ import {
 import { storageService } from '../services/storageService';
 
 // Secondary-action button style shared by Cancel and Preview in the sticky action bar.
-const secondaryButtonClass = "w-full sm:w-auto bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 px-6 py-3 sm:py-3.5 rounded-xl font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-all active:scale-95";
+const secondaryButtonClass =
+    "flex-1 sm:flex-initial whitespace-nowrap shrink-0 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 px-5 sm:px-6 py-3 sm:py-3.5 rounded-xl font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-all active:scale-95";
 
 const AddRecipe = () => {
     const navigate = useNavigate();
-    const { slug } = useParams<{ slug: string }>(); 
+    const { slug } = useParams<{ slug: string }>();
     const { user, canAddIngredients } = useAuth();
     const userId = user?.id;
     const [formData, setFormData] = useState<RecipeFormData>(initialRecipe);
@@ -57,7 +58,7 @@ const AddRecipe = () => {
     const currentImageUrlRef = useRef<string>('');
     const uncommittedUploadsRef = useRef<Set<string>>(new Set());
     const isSubmittedRef = useRef<boolean>(false);
-    
+
     const sensors = useSensors(
         useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
         useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
@@ -66,8 +67,8 @@ const AddRecipe = () => {
     useEffect(() => {
         const initializeForm = async () => {
             try {
-                const taxonomy = await taxonomyService.getTaxonomy(true);
-                if (taxonomy) setTaxonomy(taxonomy);
+                const taxonomyData = await taxonomyService.getTaxonomy(true);
+                if (taxonomyData) setTaxonomy(taxonomyData);
 
                 if (slug) {
                     const res = await fetchWithAuth(`${API_BASE}/recipes/${slug}?userId=${userId}`);
@@ -105,12 +106,12 @@ const AddRecipe = () => {
                             sourceName: r.sourceName || '',
                             sourceUrl: r.sourceUrl || '',
                             tagIds: r.tags?.map((t: any) => t.id) || [],
-                            ingredients: uiIngredients, 
+                            ingredients: uiIngredients,
                             nutrition: {
                                 calories: fetchedNutrition.calories || '',
                                 protein: fetchedNutrition.protein || '',
                                 carbohydrates: fetchedNutrition.carbohydrates || '',
-                                fat: { 
+                                fat: {
                                     total: fetchedFat.total || '',
                                     saturatedFat: fetchedFat.saturatedFat || '',
                                     polyunsaturatedFat: fetchedFat.polyunsaturatedFat || '',
@@ -185,10 +186,10 @@ const AddRecipe = () => {
         ...prev,
         ingredients: [...prev.ingredients, { id: Math.random().toString(36).substring(7), ingredientId: '', name: '', sectionName: '', amount: '', unitId: '', modifierId: '' }]
     }));
-    
-    const removeIngredientRow = (index: number) => setFormData(prev => ({ 
-        ...prev, 
-        ingredients: prev.ingredients.filter((_, i) => i !== index) 
+
+    const removeIngredientRow = (index: number) => setFormData(prev => ({
+        ...prev,
+        ingredients: prev.ingredients.filter((_, i) => i !== index)
     }));
 
     const handleDragEnd = (event: DragEndEvent) => {
@@ -252,7 +253,7 @@ const AddRecipe = () => {
 
             if (result.status === 'success') {
                 const newIngredient = result.data;
-                
+
                 setTaxonomy(prev => {
                     if (!prev) return prev;
                     return {
@@ -260,7 +261,7 @@ const AddRecipe = () => {
                         ingredients: [...prev.ingredients, newIngredient].sort((a, b) => a.name.localeCompare(b.name))
                     };
                 });
-                
+
                 handleIngredientChange(index, 'ingredientId', newIngredient.id);
                 toast.success(`Added ingredient: ${name}`);
                 return true;
@@ -275,52 +276,53 @@ const AddRecipe = () => {
         }
     };
 
-const uploadFileToServer = async (file: File) => {
-    setIsUploading(true);
-    const uploadData = new FormData();
-    uploadData.append('image', file);
-    try {
-        const token = localStorage.getItem('token') || '';
-        const res = await fetch(`${API_BASE}/upload`, { 
-            method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${token}`
-            },
-            body: uploadData 
-        });
-        
-        const result = await res.json();
-        
-        if (result.status === 'success') {
-            uncommittedUploadsRef.current.add(result.imageUrl);
-            setFormData(prev => {
-                const oldMainUrl = prev.imageUrl;
-                let newImages = [...prev.images];
-
-                if (oldMainUrl && oldMainUrl !== result.imageUrl && !newImages.some(img => img.url === oldMainUrl)) {
-                    newImages.push({ url: oldMainUrl, isMain: false, order: newImages.length });
-                }
-
-                newImages = newImages.filter(img => img.url !== result.imageUrl);
-
-                currentImageUrlRef.current = result.imageUrl;
-                return {
-                    ...prev,
-                    imageUrl: result.imageUrl,
-                    images: newImages.map((img, i) => ({ ...img, order: i, isMain: false }))
-                };
+    const uploadFileToServer = async (file: File) => {
+        setIsUploading(true);
+        const uploadData = new FormData();
+        uploadData.append('image', file);
+        try {
+            const token = localStorage.getItem('token') || '';
+            const res = await fetch(`${API_BASE}/upload`, {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Bearer ${token}`
+                },
+                body: uploadData
             });
-            toast.success("Main cover photo updated");
-        } else {
-            toast.error("Upload failed: " + result.message);
+
+            const result = await res.json();
+
+            if (result.status === 'success') {
+                uncommittedUploadsRef.current.add(result.imageUrl);
+                setFormData(prev => {
+                    const oldMainUrl = prev.imageUrl;
+                    let newImages = [...prev.images];
+
+                    if (oldMainUrl && oldMainUrl !== result.imageUrl && !newImages.some(img => img.url === oldMainUrl)) {
+                        newImages.push({ url: oldMainUrl, isMain: false, order: newImages.length });
+                    }
+
+                    newImages = newImages.filter(img => img.url !== result.imageUrl);
+
+                    currentImageUrlRef.current = result.imageUrl;
+                    return {
+                        ...prev,
+                        imageUrl: result.imageUrl,
+                        images: newImages.map((img, i) => ({ ...img, order: i, isMain: false }))
+                    };
+                });
+                toast.success("Main cover photo updated");
+            } else {
+                toast.error("Upload failed: " + result.message);
+            }
+        } catch (err) {
+            console.error("Failed to upload", err);
+            toast.error("Network Error during upload.");
+        } finally {
+            setIsUploading(false);
         }
-    } catch (err) {
-        console.error("Failed to upload", err);
-        toast.error("Network Error during upload.");
-    } finally {
-        setIsUploading(false);
-    }
-};
+    };
+
     const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (file) {
@@ -336,10 +338,10 @@ const uploadFileToServer = async (file: File) => {
         uploadData.append('image', file);
         try {
             const token = localStorage.getItem('token') || '';
-            const res = await fetch(`${API_BASE}/upload`, { 
+            const res = await fetch(`${API_BASE}/upload`, {
                 method: 'POST',
                 headers: { 'Authorization': `Bearer ${token}` },
-                body: uploadData 
+                body: uploadData
             });
             const result = await res.json();
             if (result.status === 'success') {
@@ -376,19 +378,19 @@ const uploadFileToServer = async (file: File) => {
         uploadData.append('image', file);
         try {
             const token = localStorage.getItem('token') || '';
-            const res = await fetch(`${API_BASE}/upload`, { 
+            const res = await fetch(`${API_BASE}/upload`, {
                 method: 'POST',
                 headers: { 'Authorization': `Bearer ${token}` },
-                body: uploadData 
+                body: uploadData
             });
             const result = await res.json();
             if (result.status === 'success') {
                 uncommittedUploadsRef.current.add(result.imageUrl);
                 if (oldUrl && oldUrl.startsWith('/uploads/')) {
-                    fetchWithAuth(`${API_BASE}/upload`, { 
-                        method: 'DELETE', 
-                        headers: { 'Content-Type': 'application/json' }, 
-                        body: JSON.stringify({ imageUrl: oldUrl }) 
+                    fetchWithAuth(`${API_BASE}/upload`, {
+                        method: 'DELETE',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ imageUrl: oldUrl })
                     }).catch(console.error);
                 }
                 setFormData(prev => {
@@ -436,10 +438,10 @@ const uploadFileToServer = async (file: File) => {
         setFormData(prev => {
             const targetImage = prev.images[index];
             if (targetImage && targetImage.url && targetImage.url.startsWith('/uploads/')) {
-                fetchWithAuth(`${API_BASE}/upload`, { 
-                    method: 'DELETE', 
-                    headers: { 'Content-Type': 'application/json' }, 
-                    body: JSON.stringify({ imageUrl: targetImage.url }) 
+                fetchWithAuth(`${API_BASE}/upload`, {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ imageUrl: targetImage.url })
                 }).catch(console.error);
             }
             const newImages = prev.images.filter((_, i) => i !== index);
@@ -530,67 +532,49 @@ const uploadFileToServer = async (file: File) => {
         navigate(-1);
     };
 
-    const handleAutoPopulateImport = (parsedData: any, skippedIngredients: any[], missingUnits: any[]) => {
-        setFormData((prev: RecipeFormData) => {
+    const handleAutoPopulateImport = (parsedData: any, _skippedIngredients: any[], _missingUnits: any[]) => {
+        setFormData((prev: RecipeFormData) => ({
+            ...prev,
+            name: parsedData.name || prev.name,
+            summary: parsedData.description || prev.summary,
+            prepTime: parsedData.prepTime || prev.prepTime,
+            cookTime: parsedData.cookTime || prev.cookTime,
+            servings: parsedData.servings || prev.servings,
+            instructions: parsedData.instructions || prev.instructions,
+            notes: parsedData.notes || prev.notes,
+            sourceName: parsedData.originalAuthor || prev.sourceName,
+            sourceUrl: parsedData.sourceUrl || prev.sourceUrl,
+            method: parsedData.method || prev.method,
+            categoryId: parsedData.categoryId || prev.categoryId,
 
-            let trackingNotes = parsedData.notes || '';
-
-            // Append unmapped items to the Notes section for reference
-            if (skippedIngredients.length > 0) {
-                const skippedTextString = skippedIngredients.map(i => `• [${i.section}] ${i.line}`).join('\n');
-                trackingNotes += `\n\n⚠️ Unmapped ingredients requiring manual review:\n${skippedTextString}`;
+            nutrition: {
+                ...prev.nutrition,
+                calories: parsedData.nutrition.calories !== '' ? parsedData.nutrition.calories : prev.nutrition.calories,
+                carbohydrates: parsedData.nutrition.carbohydrates !== '' ? parsedData.nutrition.carbohydrates : prev.nutrition.carbohydrates,
+                protein: parsedData.nutrition.protein !== '' ? parsedData.nutrition.protein : prev.nutrition.protein,
+                fat: {
+                    ...prev.nutrition.fat,
+                    total: parsedData.nutrition.fat !== '' ? parsedData.nutrition.fat : prev.nutrition.fat.total,
+                    saturatedFat: parsedData.nutrition.saturatedFat !== '' ? parsedData.nutrition.saturatedFat : prev.nutrition.fat.saturatedFat,
+                    polyunsaturatedFat: parsedData.nutrition.polyunsaturatedFat !== '' ? parsedData.nutrition.polyunsaturatedFat : prev.nutrition.fat.polyunsaturatedFat,
+                    omega3: parsedData.nutrition.omega3 !== '' ? parsedData.nutrition.omega3 : prev.nutrition.fat.omega3,
+                    omega6: parsedData.nutrition.omega6 !== '' ? parsedData.nutrition.omega6 : prev.nutrition.fat.omega6,
+                    monounsaturatedFat: parsedData.nutrition.monounsaturatedFat !== '' ? parsedData.nutrition.monounsaturatedFat : prev.nutrition.fat.monounsaturatedFat,
+                    transFat: parsedData.nutrition.transFat !== '' ? parsedData.nutrition.transFat : prev.nutrition.fat.transFat,
+                },
+                fiber: parsedData.nutrition.fiber !== '' ? parsedData.nutrition.fiber : prev.nutrition.fiber,
+                sugar: parsedData.nutrition.sugar !== '' ? parsedData.nutrition.sugar : prev.nutrition.sugar,
+                sodium: parsedData.nutrition.sodium !== '' ? parsedData.nutrition.sodium : prev.nutrition.sodium,
+                potassium: parsedData.nutrition.potassium !== '' ? parsedData.nutrition.potassium : prev.nutrition.potassium,
+                vitaminA: parsedData.nutrition.vitaminA || prev.nutrition.vitaminA,
+                vitaminB6: parsedData.nutrition.vitaminB6 || prev.nutrition.vitaminB6,
+                vitaminC: parsedData.nutrition.vitaminC || prev.nutrition.vitaminC,
+                vitaminE: parsedData.nutrition.vitaminE || prev.nutrition.vitaminE,
+                calcium: parsedData.nutrition.calcium !== '' ? parsedData.nutrition.calcium : prev.nutrition.calcium,
+                iron: parsedData.nutrition.iron !== '' ? parsedData.nutrition.iron : prev.nutrition.iron,
+                zinc: parsedData.nutrition.zinc !== '' ? parsedData.nutrition.zinc : prev.nutrition.zinc,
             }
-
-            // Append missing units to the Notes section as well
-            if (missingUnits.length > 0) {
-                const missingUnitsString = missingUnits.map(i => `• ${i.ingredientName} (Line: ${i.line})`).join('\n');
-                trackingNotes += `\n\n⚠️ Mapped ingredients missing a valid unit:\n${missingUnitsString}`;
-            }
-
-            return {
-                ...prev,
-                name: parsedData.name || prev.name,
-                summary: parsedData.description || prev.summary,
-                prepTime: parsedData.prepTime || prev.prepTime,
-                cookTime: parsedData.cookTime || prev.cookTime,
-                servings: parsedData.servings || prev.servings,
-                instructions: parsedData.instructions || prev.instructions,
-                // notes: trackingNotes.trim() || prev.notes,
-                notes: parsedData.notes || prev.notes,
-                sourceName: parsedData.originalAuthor || prev.sourceName,
-                sourceUrl: parsedData.sourceUrl || prev.sourceUrl,
-                method: parsedData.method || prev.method,
-                categoryId: parsedData.categoryId || prev.categoryId,
-
-                nutrition: {
-                    ...prev.nutrition,
-                    calories: parsedData.nutrition.calories !== '' ? parsedData.nutrition.calories : prev.nutrition.calories,
-                    carbohydrates: parsedData.nutrition.carbohydrates !== '' ? parsedData.nutrition.carbohydrates : prev.nutrition.carbohydrates,
-                    protein: parsedData.nutrition.protein !== '' ? parsedData.nutrition.protein : prev.nutrition.protein,
-                    fat: {
-                        ...prev.nutrition.fat,
-                        total: parsedData.nutrition.fat !== '' ? parsedData.nutrition.fat : prev.nutrition.fat.total,
-                        saturatedFat: parsedData.nutrition.saturatedFat !== '' ? parsedData.nutrition.saturatedFat : prev.nutrition.fat.saturatedFat,
-                        polyunsaturatedFat: parsedData.nutrition.polyunsaturatedFat !== '' ? parsedData.nutrition.polyunsaturatedFat : prev.nutrition.fat.polyunsaturatedFat,
-                        omega3: parsedData.nutrition.omega3 !== '' ? parsedData.nutrition.omega3 : prev.nutrition.fat.omega3,
-                        omega6: parsedData.nutrition.omega6 !== '' ? parsedData.nutrition.omega6 : prev.nutrition.fat.omega6,
-                        monounsaturatedFat: parsedData.nutrition.monounsaturatedFat !== '' ? parsedData.nutrition.monounsaturatedFat : prev.nutrition.fat.monounsaturatedFat,
-                        transFat: parsedData.nutrition.transFat !== '' ? parsedData.nutrition.transFat : prev.nutrition.fat.transFat,
-                    },
-                    fiber: parsedData.nutrition.fiber !== '' ? parsedData.nutrition.fiber : prev.nutrition.fiber,
-                    sugar: parsedData.nutrition.sugar !== '' ? parsedData.nutrition.sugar : prev.nutrition.sugar,
-                    sodium: parsedData.nutrition.sodium !== '' ? parsedData.nutrition.sodium : prev.nutrition.sodium,
-                    potassium: parsedData.nutrition.potassium !== '' ? parsedData.nutrition.potassium : prev.nutrition.potassium,
-                    vitaminA: parsedData.nutrition.vitaminA || prev.nutrition.vitaminA,
-                    vitaminB6: parsedData.nutrition.vitaminB6 || prev.nutrition.vitaminB6, 
-                    vitaminC: parsedData.nutrition.vitaminC || prev.nutrition.vitaminC,
-                    vitaminE: parsedData.nutrition.vitaminE || prev.nutrition.vitaminE,
-                    calcium: parsedData.nutrition.calcium !== '' ? parsedData.nutrition.calcium : prev.nutrition.calcium,
-                    iron: parsedData.nutrition.iron !== '' ? parsedData.nutrition.iron : prev.nutrition.iron,
-                    zinc: parsedData.nutrition.zinc !== '' ? parsedData.nutrition.zinc : prev.nutrition.zinc,
-                }
-            };
-        });
+        }));
 
         if (parsedData.ingredients && parsedData.ingredients.length > 0) {
             setFormData((prev: RecipeFormData) => ({
@@ -603,7 +587,7 @@ const uploadFileToServer = async (file: File) => {
         }
     };
 
-    const handleSubmit = async (e: SubmitEvent) => {
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setSaving(true);
         isSubmittedRef.current = true;
@@ -622,7 +606,7 @@ const uploadFileToServer = async (file: File) => {
 
             const isEdit = !!formData.id;
             const endpoint = isEdit ? `${API_BASE}/recipes/${formData.id}` : `${API_BASE}/recipes`;
-            
+
             const response = await fetchWithAuth(endpoint, {
                 method: isEdit ? 'PUT' : 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -666,19 +650,19 @@ const uploadFileToServer = async (file: File) => {
                 taxonomy={taxonomy}
                 onImport={handleAutoPopulateImport}
             />
-            
-            <div className="sticky top-16 pt-4 pb-4 mb-6 sm:mb-8 z-50 bg-white dark:bg-gray-950 backdrop-blur-md border-b border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <h1 className="text-3xl sm:text-4xl font-black text-gray-900 dark:text-white tracking-tight">
+
+            <div className="sticky top-16 scroll-mt-24 pt-4 pb-4 mb-6 sm:mb-8 z-[55] bg-white/95 dark:bg-gray-950/95 backdrop-blur-md border-b border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-4">
+                <div className="min-w-0">
+                    <h1 className="text-3xl sm:text-4xl font-black text-gray-900 dark:text-white tracking-tight truncate">
                         {isEditMode ? 'Edit Recipe' : 'Draft Recipe'}
                     </h1>
                     <p className="text-sm sm:text-base text-gray-500 dark:text-gray-400 font-medium mt-1">
                         {isEditMode ? 'Tweak your culinary masterpiece.' : 'Create a new culinary masterpiece.'}
                     </p>
                 </div>
-                <div className="flex items-center gap-3 w-full sm:w-auto">
-                    <button 
-                        type="button" 
+                <div className="flex items-center gap-3 w-full sm:w-auto shrink-0">
+                    <button
+                        type="button"
                         onClick={handleCancel}
                         className={secondaryButtonClass}
                     >
@@ -692,12 +676,15 @@ const uploadFileToServer = async (file: File) => {
                     >
                         Preview
                     </button>
-                    <button type="submit" disabled={saving} className="w-full sm:w-auto bg-gray-900 dark:bg-orange-500 text-white px-8 py-3 sm:py-3.5 rounded-xl font-black hover:bg-orange-600 dark:hover:bg-orange-600 transition-all shadow-lg shadow-gray-200 dark:shadow-none active:scale-95 disabled:opacity-50">
+                    <button
+                        type="submit"
+                        disabled={saving}
+                        className="flex-1 sm:flex-initial whitespace-nowrap shrink-0 bg-gray-900 dark:bg-orange-500 text-white px-7 sm:px-8 py-3 sm:py-3.5 rounded-xl font-black hover:bg-orange-600 dark:hover:bg-orange-600 transition-all shadow-lg shadow-gray-200 dark:shadow-none active:scale-95 disabled:opacity-50"
+                    >
                         {saving ? 'Saving...' : (isEditMode ? 'Update Recipe' : 'Save Recipe')}
                     </button>
                 </div>
             </div>
-            
 
             <div className="space-y-6 sm:space-y-10">
                 <section className="bg-gray-50 dark:bg-gray-800 p-5 sm:p-8 rounded-3xl border-2 border-gray-100 dark:border-gray-800/50 space-y-6">
@@ -717,8 +704,8 @@ const uploadFileToServer = async (file: File) => {
                                     <>
                                         <img src={getNetworkImageUrl(formData.imageUrl)} alt="Recipe Preview" className="w-full h-full object-cover" />
                                         <div className="absolute inset-0 bg-black/40 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2 p-2">
-                                            <button 
-                                                type="button" 
+                                            <button
+                                                type="button"
                                                 onClick={() => {
                                                     setEditorFile(getNetworkImageUrl(formData.imageUrl));
                                                     setEditorTarget('main');
@@ -759,7 +746,7 @@ const uploadFileToServer = async (file: File) => {
                     <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
                         <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">Additional Photos (Gallery)</label>
                         <p className="text-xs text-gray-400 mb-4">Add extra photos of your recipe steps or final presentation. You can set any photo as the main cover.</p>
-                        
+
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                             {formData.images.map((img, index) => (
                                 <div key={index} className="relative group rounded-2xl overflow-hidden border-2 border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 h-32 flex items-center justify-center">
@@ -771,9 +758,9 @@ const uploadFileToServer = async (file: File) => {
                                             </button>
                                         )}
                                     </div>
-                                    <button 
-                                        type="button" 
-                                        onClick={() => handleRemoveAdditionalImage(index)} 
+                                    <button
+                                        type="button"
+                                        onClick={() => handleRemoveAdditionalImage(index)}
                                         title="Remove photo"
                                         className="absolute top-2 right-2 w-7 h-7 bg-red-600 hover:bg-red-700 text-white rounded-full flex items-center justify-center font-black text-xs shadow-lg transition-transform active:scale-95 z-10"
                                     >
@@ -859,18 +846,18 @@ const uploadFileToServer = async (file: File) => {
 
                 <section className="bg-orange-50 dark:bg-gray-800 p-5 sm:p-8 rounded-3xl border-2 border-orange-100 dark:border-gray-800/50 space-y-6">
                     <h2 className="text-lg sm:text-xl font-black text-orange-900 border-b-2 border-orange-200/50 dark:border-gray-400 dark:text-gray-200 pb-2">3. Method, Time & Yield</h2>
-                    
+
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 sm:gap-6">
                         <div className="col-span-2 sm:col-span-1">
                             <label className="block text-sm font-bold text-orange-800 dark:text-gray-400 mb-2">Primary Method</label>
-                            <input 
-                                type="text" 
-                                name="method" 
+                            <input
+                                type="text"
+                                name="method"
                                 list="cooking-methods"
-                                value={formData.method || ''} 
-                                onChange={handleChange} 
+                                value={formData.method || ''}
+                                onChange={handleChange}
                                 placeholder="e.g. Baking, Grilling"
-                                className="w-full p-3.5 sm:p-4 rounded-xl border-2 border-orange-200 dark:border-gray-800 focus:border-orange-500 outline-none bg-white dark:bg-gray-900 text-gray-900 dark:text-white" 
+                                className="w-full p-3.5 sm:p-4 rounded-xl border-2 border-orange-200 dark:border-gray-800 focus:border-orange-500 outline-none bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
                             />
                             <datalist id="cooking-methods">
                                 <option value="Baking" />
@@ -944,7 +931,7 @@ const uploadFileToServer = async (file: File) => {
                             </div>
                         </SortableContext>
                     </DndContext>
-                    
+
                     <div className="flex flex-col sm:flex-row gap-3 pt-2">
                         <button type="button" onClick={addIngredientRow} className="w-full sm:w-auto bg-white dark:bg-gray-900 border-2 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 px-6 py-3 rounded-xl font-bold hover:border-orange-400 hover:text-orange-600 transition-all shadow-sm">
                             + Add Ingredient
@@ -1003,7 +990,7 @@ const uploadFileToServer = async (file: File) => {
                                 </div>
                             </SortableContext>
                         </DndContext>
-                        
+
                         <div className="flex flex-col sm:flex-row gap-3 pt-4">
                             <button type="button" onClick={addInstructionRow} className="w-full sm:w-auto bg-white dark:bg-gray-900 border-2 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 px-6 py-3 rounded-xl font-bold hover:border-orange-400 hover:text-orange-600 transition-all shadow-sm">
                                 + Add Step
@@ -1031,11 +1018,11 @@ const uploadFileToServer = async (file: File) => {
                     <h2 className="text-lg sm:text-xl font-black text-gray-800 dark:text-gray-200 border-b-2 border-gray-200 dark:border-gray-400 pb-2">Visibility Settings</h2>
                     <div>
                         <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">Recipe Visibility *</label>
-                        <select 
-                            required 
-                            name="visibility" 
-                            value={formData.visibility} 
-                            onChange={handleChange} 
+                        <select
+                            required
+                            name="visibility"
+                            value={formData.visibility}
+                            onChange={handleChange}
                             className="w-full p-3.5 sm:p-4 rounded-xl border-2 border-gray-200 dark:border-gray-800 focus:border-orange-500 outline-none bg-white dark:bg-gray-900"
                         >
                             {Object.values(Visibility).map(v => (
@@ -1076,7 +1063,6 @@ const uploadFileToServer = async (file: File) => {
                     isEditMode={isEditMode}
                     saving={saving}
                     onBackToEdit={() => setIsPreviewOpen(false)}
-                    onCancel={handleCancel}
                 />
             )}
         </form>

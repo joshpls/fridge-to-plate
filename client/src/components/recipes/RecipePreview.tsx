@@ -18,10 +18,9 @@ interface RecipePreviewProps {
     isEditMode: boolean;
     saving: boolean;
     onBackToEdit: () => void;
-    onCancel: () => void;
 }
 
-export const RecipePreview = ({ draft, instructionItems, taxonomy, isEditMode, saving, onBackToEdit, onCancel }: RecipePreviewProps) => {
+export const RecipePreview = ({ draft, instructionItems, taxonomy, isEditMode, saving, onBackToEdit }: RecipePreviewProps) => {
     // The component only mounts while the preview is open (AddRecipe renders it conditionally),
     // so mount/unmount effects are exactly the open/close lifecycle.
     useEffect(() => {
@@ -61,36 +60,34 @@ export const RecipePreview = ({ draft, instructionItems, taxonomy, isEditMode, s
         modifierId ? (taxonomy.modifiers?.find(m => m.id === modifierId)?.name || '') : '';
 
     return (
-        <div className="fixed inset-0 z-[60] bg-white dark:bg-gray-950 flex flex-col" role="dialog" aria-modal="true" aria-label="Recipe preview">
+        <div
+            className="fixed inset-0 z-[80] bg-white dark:bg-gray-950 flex flex-col"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Recipe preview"
+        >
             {/* Action bar — always reachable while previewing (form never unmounts behind it) */}
-            <div className="shrink-0 bg-white dark:bg-gray-950 border-b border-gray-100 dark:border-gray-800 px-4 sm:px-6 py-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                <div className="flex items-center gap-4 w-full sm:w-auto">
+            <div className="shrink-0 bg-white dark:bg-gray-950 border-b border-gray-100 dark:border-gray-800 px-4 sm:px-6 py-3 sm:py-4 flex flex-row justify-between items-center gap-2 sm:gap-3">
+                <div className="flex items-center gap-3 sm:gap-4 min-w-0">
                     <button
                         type="button"
                         onClick={onBackToEdit}
-                        className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 px-6 py-3 sm:py-3.5 rounded-xl font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-all active:scale-95"
+                        className="whitespace-nowrap shrink-0 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 px-4 sm:px-5 py-2.5 sm:py-3.5 rounded-xl text-sm sm:text-base font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-all active:scale-95"
                     >
                         ← Back to Edit
                     </button>
-                    <div className="hidden sm:block">
-                        <p className="text-sm font-black text-gray-900 dark:text-white tracking-tight">Preview</p>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 font-medium">Read-only draft — nothing has been saved yet.</p>
+                    <div className="hidden sm:block min-w-0">
+                        <p className="text-sm font-black text-gray-900 dark:text-white tracking-tight truncate">Preview</p>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 font-medium truncate">Read-only draft — nothing has been saved yet.</p>
                     </div>
                 </div>
-                <div className="flex items-center gap-3 w-full sm:w-auto">
-                    <button
-                        type="button"
-                        onClick={onCancel}
-                        className="w-full sm:w-auto bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 px-6 py-3 sm:py-3.5 rounded-xl font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-all active:scale-95"
-                    >
-                        Cancel
-                    </button>
+                <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                     {/* Native submit: AddRecipe's handleSubmit + the form's native validation
                         run unchanged while the draft lives behind this overlay. */}
                     <button
                         type="submit"
                         disabled={saving}
-                        className="w-full sm:w-auto bg-gray-900 dark:bg-orange-500 text-white px-8 py-3 sm:py-3.5 rounded-xl font-black hover:bg-orange-600 dark:hover:bg-orange-600 transition-all shadow-lg shadow-gray-200 dark:shadow-none active:scale-95 disabled:opacity-50"
+                        className="whitespace-nowrap shrink-0 bg-gray-900 dark:bg-orange-500 text-white px-4 sm:px-7 py-2.5 sm:py-3.5 rounded-xl text-sm sm:text-base font-black hover:bg-orange-600 dark:hover:bg-orange-600 transition-all shadow-lg shadow-gray-200 dark:shadow-none active:scale-95 disabled:opacity-50"
                     >
                         {saving ? 'Saving...' : (isEditMode ? 'Update Recipe' : 'Save Recipe')}
                     </button>
@@ -102,18 +99,18 @@ export const RecipePreview = ({ draft, instructionItems, taxonomy, isEditMode, s
                 <div className="max-w-5xl mx-auto p-4 sm:p-6 pb-24">
 
                     {/* Breadcrumb — mirrors RecipeDetail's nav chrome (static, read-only) */}
-                    <nav className="flex items-center gap-2 text-sm font-bold text-gray-400 dark:text-gray-200 mb-6 uppercase tracking-wider">
-                        <span>Discovery</span>
+                    <nav className="flex items-center gap-2 text-sm font-bold text-gray-400 dark:text-gray-200 mb-6 uppercase tracking-wider min-w-0">
+                        <span className="shrink-0">Discovery</span>
                         {category && (
                             <>
-                                <span>/</span>
-                                <span className="text-gray-600 dark:text-gray-400 truncate max-w-[100px] sm:max-w-none">{category.name}</span>
+                                <span className="shrink-0">/</span>
+                                <span className="text-gray-600 dark:text-gray-400 truncate max-w-[120px] sm:max-w-none">{category.name}</span>
                             </>
                         )}
                         {subcategory && (
                             <>
-                                <span>/</span>
-                                <span className="text-orange-600 truncate max-w-[100px] sm:max-w-none">{subcategory.name}</span>
+                                <span className="shrink-0">/</span>
+                                <span className="text-orange-600 truncate max-w-[120px] sm:max-w-none">{subcategory.name}</span>
                             </>
                         )}
                     </nav>
@@ -285,7 +282,8 @@ export const RecipePreview = ({ draft, instructionItems, taxonomy, isEditMode, s
                                                         {sec.steps.map((step: string) => {
                                                             const index = globalStepIndex++;
                                                             return (
-                                                                <div key={index}
+                                                                <div
+                                                                    key={index}
                                                                     className="p-4 sm:p-6 rounded-3xl border-2 bg-white dark:bg-gray-900 border-gray-100 dark:border-gray-800/50 flex gap-4 sm:gap-5"
                                                                 >
                                                                     <div className="w-8 h-8 rounded-full border-2 border-gray-300 flex items-center justify-center shrink-0">

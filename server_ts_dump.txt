@@ -1,0 +1,4130 @@
+================================================================================
+FILE: server/src/config/db.ts
+================================================================================
+// src/config/db.ts
+import pg from 'pg';
+import { PrismaClient } from '@prisma/client';
+import { PrismaPg } from '@prisma/adapter-pg';
+import * as dotenv from 'dotenv';
+import path from 'path';
+
+dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+
+const pool = new pg.Pool({ 
+  connectionString: process.env.DATABASE_URL,
+  connectionTimeoutMillis: 5000,
+});
+
+pool.on('error', (err) => {
+  console.error('Unexpected error on idle client', err);
+  process.exit(-1);
+});
+
+const adapter = new PrismaPg(pool as any);
+export const prisma = new PrismaClient({ adapter });
+export { pool };
+
+
+================================================================================
+FILE: server/src/config/__mocks__/db.ts
+================================================================================
+// src/config/__mocks__/db.ts
+import { PrismaClient } from '@prisma/client';
+import { mockDeep, mockReset } from 'vitest-mock-extended';
+import { vi, beforeEach } from 'vitest'; // Fixes "Cannot find name 'vi'" and 'beforeEach'
+import { prisma } from '../db.js';       // Fixes "has no default export"
+
+vi.mock('../db.js', () => ({
+  prisma: mockDeep<PrismaClient>(),
+  pool: { on: vi.fn() },
+}));
+
+beforeEach(() => {
+  mockReset(mockPrisma);
+});
+
+export const mockPrisma = prisma as unknown as ReturnType<typeof mockDeep<PrismaClient>>;
+
+================================================================================
+FILE: server/src/controllers/adminController.ts
+================================================================================
+// server/src/controllers/adminController.ts
+import type { Request, Response } from 'express';
+import { prisma } from '../config/db.js';
+import type { AuthRequest } from '../middleware/authMiddleware.js'; // Use .js extension
+import { sendSuccess, sendError } from '../utils/responseHandler.js';
+import { deleteLocalFile } from './uploadController.js';
+
+export const getSystemStats = async (req: AuthRequest, res: Response) => {
+    try {
+        const [userCount, recipeCount, ingredientCount] = await Promise.all([
+            prisma.user.count(),
+            prisma.recipe.count(),
+            prisma.ingredient.count()
+        ]);
+
+        return sendSuccess(res, {
+            users: userCount,
+            recipes: recipeCount,
+            ingredients: ingredientCount
+        }, "Stats fetched successfully");
+    } catch (error: any) {
+        return sendError(res, error.message, 500);
+    }
+};
+
+// --- USER CRUD ---
+export const getAllUsers = async (req: AuthRequest, res: Response) => {
+    try {
+        const page = parseInt(req.query.page as string) || 1;
+        const limit = parseInt(req.query.limit as string) || 10;
+        const search = (req.query.search as string) || '';
+        const sortBy = (req.query.sortBy as string) || 'createdAt';
+        const sortOrder = (req.query.sortOrder as string) || 'desc';
+
+        const skip = (page - 1) * limit;
+
+        const whereClause: any = search ? {
+            OR: [
+                { email: { contains: search, mode: 'insensitive' } },
+                { firstName: { contains: search, mode: 'insensitive' } },
+                { lastName: { contains: search, mode: 'insensitive' } },
+                { alias: { contains: search, mode: 'insensitive' } }
+            ]
+        } : {};
+
+        const [users, totalCount] = await Promise.all([
+            prisma.user.findMany({
+                where: whereClause,
+                select: { id: true, email: true, firstName: true, lastName: true, alias: true, role: true, createdAt: true, lastActiveAt: true },
+                orderBy: { [sortBy]: sortOrder },
+                skip,
+                take: limit
+            }),
+            prisma.user.count({ where: whereClause })
+        ]);
+
+        return sendSuccess(res, {
+            users,
+            pagination: { total: totalCount, page, limit, totalPages: Math.ceil(totalCount / limit) }
+        }, "Users fetched successfully");
+    } catch (error: any) {
+        return sendError(res, error.message, 500);
+    }
+};
+
+export const toggleUserRole = async (req: AuthRequest, res: Response) => {
+    try {
+        const targetUserId = req.params.id as string;
+        const requestingUserId = req.user?.id;
+        const requestingUserRole = req.user?.role;
+
+        if (targetUserId === requestingUserId) {
+            return sendError(res, "Safety catch: You cannot change your own role.", 400);
+        }
+
+        const targetUser = await prisma.user.findUnique({ where: { id: targetUserId } });
+        if (!targetUser) {
+            return sendError(res, "User not found", 404);
+        }
+
+        // Prevent modifying ROOT user unless requester is ROOT
+        if (targetUser.role === 'ROOT' && requestingUserRole !== 'ROOT') {
+            return sendError(res, "Forbidden: You cannot modify the ROOT user's role.", 403);
+        }
+
+        const requestedRole = req.body.role;
+        const validRoles = ['USER', 'TRUSTED', 'ADMIN']; // ROOT cannot be assigned via UI/API
+        let newRole: any;
+
+        if (requestedRole && validRoles.includes(requestedRole)) {
+            newRole = requestedRole;
+        } else {
+            // Cycle: USER -> TRUSTED -> ADMIN -> USER
+            if (targetUser.role === 'USER') newRole = 'TRUSTED';
+            else if (targetUser.role === 'TRUSTED') newRole = 'ADMIN';
+            else newRole = 'USER';
+        }
+
+        const updatedUser = await prisma.user.update({
+            where: { id: targetUserId },
+            data: { role: newRole }
+        });
+
+        const { password, ...userWithoutPassword } = updatedUser;
+        return sendSuccess(res, userWithoutPassword, `User role updated to ${newRole}`);
+    } catch (error) {
+        return sendError(res, "Failed to update role", 500, error);
+    }
+};
+
+export const updateUser = async (req: AuthRequest, res: Response) => {
+    const userId = req.params.id as string;
+    const requestingUserRole = req.user?.role;
+
+    try {
+        const targetUser = await prisma.user.findUnique({ where: { id: userId } });
+        if (!targetUser) return sendError(res, "User not found", 404);
+
+        // Prevent regular admins from editing ROOT
+        if (targetUser.role === 'ROOT' && requestingUserRole !== 'ROOT') {
+            return sendError(res, "Forbidden: You cannot edit the ROOT user account.", 403);
+        }
+
+        const { firstName, lastName, alias, email } = req.body;
+
+        const updatedUser = await prisma.user.update({
+            where: { id: userId },
+            data: {
+                firstName,
+                lastName,
+                alias,
+                email: email?.toLowerCase()
+            },
+            select: { id: true, email: true, firstName: true, lastName: true, alias: true, role: true, createdAt: true, lastActiveAt: true }
+        });
+
+        return sendSuccess(res, updatedUser, "User updated successfully");
+    } catch (error: any) {
+        if (error.code === 'P2002') {
+            return sendError(res, "That email is already in use by another account.", 400);
+        }
+        return sendError(res, "Failed to update user", 500, error);
+    }
+};
+
+export const deleteUser = async (req: AuthRequest, res: Response) => {
+    const targetUserId = req.params.id as string;
+    const requestingUserId = req.user?.id as string;
+    const requestingUserRole = req.user?.role;
+
+    if (targetUserId === requestingUserId) {
+        return sendError(res, "Safety catch: You cannot delete your own account.", 400);
+    }
+
+    try {
+        const targetUser = await prisma.user.findUnique({ where: { id: targetUserId } });
+        if (!targetUser) return sendError(res, "User not found", 404);
+
+        if (targetUser.role === 'ROOT') {
+            return sendError(res, "Safety catch: The ROOT user cannot be deleted.", 403);
+        }
+
+        await prisma.user.delete({ where: { id: targetUserId } });
+
+        return sendSuccess(res, null, "User deleted successfully");
+    } catch (error: any) {
+        if (error.code === 'P2003') {
+            return sendError(res, "Cannot delete user because they have authored recipes or comments.", 400);
+        }
+        return sendError(res, "Failed to delete user", 500, error);
+    }
+};
+
+// --- CATEGORY CRUD ---
+export const createCategory = async (req: AuthRequest, res: Response) => {
+    try {
+        const { name } = req.body;
+        if (!name) return sendError(res, "Category name is required", 400);
+
+        const category = await prisma.category.create({
+            data: { name }
+        });
+
+        return sendSuccess(res, category, "Category created successfully", 201);
+    } catch (error) {
+        return sendError(res, "Failed to create category", 500, error);
+    }
+};
+
+export const createSubcategory = async (req: AuthRequest, res: Response) => {
+    try {
+        const { categoryId } = req.params;
+        const { name } = req.body;
+
+        if (typeof categoryId !== 'string') {
+            return res.status(400).json({
+                status: 'error',
+                message: 'Invalid Category ID format'
+            });
+        }
+
+        if (!name || !categoryId) {
+            return sendError(res, "Name and Category ID are required", 400);
+        }
+
+        const subcategory = await prisma.subcategory.create({
+            data: {
+                name,
+                categoryId
+            }
+        });
+
+        return sendSuccess(res, subcategory, "Subcategory created successfully", 201);
+    } catch (error) {
+        return sendError(res, "Failed to create subcategory", 500, error);
+    }
+};
+
+export const updateCategory = async (req: Request, res: Response) => {
+    const id = req.params.id as string;
+    try {
+        const { name } = req.body;
+        const category = await prisma.category.update({
+            where: { id: id },
+            data: { name }
+        });
+        return sendSuccess(res, category, "Category updated");
+    } catch (error) {
+        return sendError(res, "Failed to update category", 500, error);
+    }
+};
+
+export const deleteCategory = async (req: Request, res: Response) => {
+    const id = req.params.id as string;
+    try {
+        await prisma.category.delete({ where: { id } });
+        return sendSuccess(res, null, "Category deleted");
+    } catch (error: any) {
+        if (error.code === 'P2003') return sendError(res, "Cannot delete: Category is in use by recipes.", 400);
+        return sendError(res, "Failed to delete category", 500, error);
+    }
+};
+
+// --- SUBCATEGORY CRUD ---
+export const updateSubcategory = async (req: Request, res: Response) => {
+    const id = req.params.id as string;
+
+    try {
+        const { name } = req.body;
+        const subcategory = await prisma.subcategory.update({
+            where: { id: id },
+            data: { name }
+        });
+        return sendSuccess(res, subcategory, "Subcategory updated");
+    } catch (error) {
+        return sendError(res, "Failed to update subcategory", 500, error);
+    }
+};
+
+export const deleteSubcategory = async (req: Request, res: Response) => {
+    const id = req.params.id as string;
+    try {
+        await prisma.subcategory.delete({ where: { id: id } });
+        return sendSuccess(res, null, "Subcategory deleted");
+    } catch (error: any) {
+        if (error.code === 'P2003') return sendError(res, "Cannot delete: Subcategory is in use.", 400);
+        return sendError(res, "Failed to delete subcategory", 500, error);
+    }
+};
+
+// --- INGREDIENT CATEGORIES ---
+export const createIngredientCategory = async (req: Request, res: Response) => {
+    try {
+        const category = await prisma.ingredientCategory.create({ data: { name: req.body.name } });
+        res.json({ status: 'success', data: category });
+    } catch (error) { res.status(500).json({ status: 'error', message: 'Failed to create' }); }
+};
+
+export const updateIngredientCategory = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        const category = await prisma.ingredientCategory.update({
+            where: { id: id }, data: { name: req.body.name }
+        });
+        res.json({ status: 'success', data: category });
+    } catch (error) { res.status(500).json({ status: 'error' }); }
+};
+
+export const deleteIngredientCategory = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        await prisma.ingredientCategory.delete({ where: { id: id } });
+        res.json({ status: 'success' });
+    } catch (error) { res.status(500).json({ status: 'error' }); }
+};
+
+// --- INGREDIENTS ---
+export const createIngredient = async (req: AuthRequest, res: Response) => {
+    try {
+        const { name, categoryId, isDefaultStaple } = req.body;
+        const userId = req.user?.id;
+        const ingredient = await prisma.ingredient.create({
+            data: { 
+                name, 
+                categoryId: categoryId || null, 
+                isDefaultStaple: !!isDefaultStaple,
+                userId: userId || null
+            },
+            include: { user: { select: { id: true, email: true, firstName: true, lastName: true, alias: true } } }
+        });
+        res.json({ status: 'success', data: ingredient });
+    } catch (error) { res.status(500).json({ status: 'error' }); }
+};
+
+export const updateIngredient = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        const { name, categoryId, isDefaultStaple } = req.body;
+        const ingredient = await prisma.ingredient.update({
+            where: { id: id },
+            data: { name, categoryId: categoryId || null, isDefaultStaple }
+        });
+        res.json({ status: 'success', data: ingredient });
+    } catch (error) { res.status(500).json({ status: 'error' }); }
+};
+
+export const deleteIngredient = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        await prisma.ingredient.delete({ where: { id: id } });
+        res.json({ status: 'success' });
+    } catch (error) { res.status(500).json({ status: 'error' }); }
+};
+
+// --- SUBSTITUTION GROUPS ---
+export const getSubstitutions = async (req: Request, res: Response) => {
+    try {
+        const groups = await prisma.substitutionGroup.findMany({ include: { ingredients: true } });
+        res.json({ status: 'success', data: groups });
+    } catch (error) { res.status(500).json({ status: 'error' }); }
+};
+
+export const createSubstitutionGroup = async (req: Request, res: Response) => {
+    try {
+        const group = await prisma.substitutionGroup.create({
+            data: {
+                name: req.body.name,
+                ingredients: { connect: req.body.ingredientIds.map((id: string) => ({ id })) }
+            }
+        });
+        res.json({ status: 'success', data: group });
+    } catch (error) { res.status(500).json({ status: 'error' }); }
+};
+
+export const updateSubstitutionGroup = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        const group = await prisma.substitutionGroup.update({
+            where: { id: id },
+            data: {
+                name: req.body.name,
+                ingredients: { set: req.body.ingredientIds.map((id: string) => ({ id })) }
+            }
+        });
+        res.json({ status: 'success', data: group });
+    } catch (error) { res.status(500).json({ status: 'error' }); }
+};
+
+export const deleteSubstitutionGroup = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        await prisma.substitutionGroup.delete({ where: { id: id } });
+        res.json({ status: 'success' });
+    } catch (error) { res.status(500).json({ status: 'error' }); }
+};
+
+export const getAllRecipes = async (req: Request, res: Response) => {
+    try {
+        const page = parseInt(req.query.page as string) || 1;
+        const limit = parseInt(req.query.limit as string) || 10;
+        const search = (req.query.search as string) || '';
+        const category = (req.query.category as string) || '';
+        const sortBy = (req.query.sortBy as string) || 'createdAt';
+        const sortOrder = (req.query.sortOrder as string) || 'desc';
+
+        const skip = (page - 1) * limit;
+
+        // Build the dynamic WHERE clause
+        const whereClause: any = { AND: [] };
+
+        if (search) {
+            whereClause.AND.push({
+                OR: [
+                    { name: { contains: search, mode: 'insensitive' } },
+                    { author: { email: { contains: search, mode: 'insensitive' } } },
+                    { subcategory: { name: { contains: search, mode: 'insensitive' } } }
+                ]
+            });
+        }
+
+        if (category) {
+            whereClause.AND.push({ category: { name: category } });
+        }
+
+        const finalWhere = whereClause.AND.length > 0 ? whereClause : {};
+
+        // Handle relational sorting dynamically
+        let orderByClause: any = { [sortBy]: sortOrder };
+        if (sortBy === 'author') {
+            orderByClause = { author: { email: sortOrder } };
+        } else if (sortBy === 'category') {
+            orderByClause = { category: { name: sortOrder } };
+        }
+
+        // Fetch data and total count concurrently
+        const [recipes, totalCount] = await Promise.all([
+            prisma.recipe.findMany({
+                where: finalWhere,
+                include: {
+                    author: { select: { id: true, email: true } },
+                    category: { select: { name: true } },
+                    subcategory: { select: { name: true } }
+                },
+                orderBy: orderByClause,
+                skip,
+                take: limit
+            }),
+            prisma.recipe.count({ where: finalWhere })
+        ]);
+
+        res.status(200).json({
+            status: 'success',
+            data: {
+                recipes,
+                pagination: {
+                    total: totalCount,
+                    page,
+                    limit,
+                    totalPages: Math.ceil(totalCount / limit)
+                }
+            }
+        });
+    } catch (error) {
+        console.error("Failed to fetch recipes:", error);
+        res.status(500).json({ status: 'error', message: 'Failed to fetch recipes' });
+    }
+}
+
+export const deleteRecipe = async (req: Request, res: Response) => {
+    const id = req.params.id as string;
+    try {
+        const existingRecipe = await prisma.recipe.findUnique({
+            where: { id },
+            select: { imageUrl: true, images: { select: { url: true } } }
+        });
+
+        await prisma.recipe.delete({
+            where: { id: id }
+        });
+
+        if (existingRecipe) {
+            const urlsToDelete = new Set<string>();
+            if (existingRecipe.imageUrl) urlsToDelete.add(existingRecipe.imageUrl);
+            if (existingRecipe.images) {
+                for (const img of existingRecipe.images) {
+                    if (img.url) urlsToDelete.add(img.url);
+                }
+            }
+            for (const url of urlsToDelete) {
+                await deleteLocalFile(url);
+            }
+        }
+
+        res.status(200).json({ status: 'success', message: 'Recipe deleted' });
+    } catch (error) {
+        res.status(500).json({ status: 'error', message: 'Failed to delete recipe' });
+    }
+};
+
+export const updateRecipeAuthor = async (req: Request, res: Response) => {
+    const id = req.params.id as string;
+    const { userId } = req.body;
+
+    if (!userId) {
+        return res.status(400).json({ status: 'error', message: 'User ID is required' });
+    }
+
+    try {
+        const user = await prisma.user.findUnique({ where: { id: userId } });
+        if (!user) {
+            return res.status(404).json({ status: 'error', message: 'User not found' });
+        }
+
+        const updatedRecipe = await prisma.recipe.update({
+            where: { id },
+            data: { authorId: userId },
+            include: {
+                author: { select: { email: true } },
+                category: { select: { name: true } },
+                subcategory: { select: { name: true } }
+            }
+        });
+
+        res.status(200).json({
+            status: 'success',
+            message: 'Recipe author updated successfully',
+            data: updatedRecipe
+        });
+    } catch (error) {
+        console.error("Failed to update recipe author:", error);
+        res.status(500).json({ status: 'error', message: 'Failed to update recipe author' });
+    }
+};
+
+// --- TAGS ---
+export const createTag = async (req: Request, res: Response) => {
+    try {
+        const { name, code } = req.body;
+
+        // Ensure the code is uppercase
+        const newTag = await prisma.tag.create({
+            data: {
+                name,
+                code: code.toUpperCase().trim()
+            }
+        });
+
+        res.status(201).json({ status: 'success', data: newTag });
+    } catch (error: any) {
+        console.error("Failed to create tag:", error);
+        // Handle potential unique constraint errors (e.g., code already exists)
+        if (error.code === 'P2002') {
+            return res.status(400).json({ status: 'error', message: 'A tag with this code or name already exists.' });
+        }
+        res.status(500).json({ status: 'error', message: 'Failed to create tag' });
+    }
+};
+
+export const deleteTag = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+
+        await prisma.tag.delete({
+            where: { id }
+        });
+
+        res.status(200).json({ status: 'success', message: 'Tag deleted successfully' });
+    } catch (error) {
+        console.error("Failed to delete tag:", error);
+        res.status(500).json({ status: 'error', message: 'Failed to delete tag. It may be in use by existing recipes.' });
+    }
+};
+
+// --- UNITS ---
+export const createUnit = async (req: Request, res: Response) => {
+    try {
+        const { name, abbreviation } = req.body;
+
+        const newUnit = await prisma.unit.create({
+            data: {
+                name,
+                abbreviation: abbreviation.toLowerCase().trim()
+            }
+        });
+
+        res.status(201).json({ status: 'success', data: newUnit });
+    } catch (error: any) {
+        console.error("Failed to create unit:", error);
+        if (error.code === 'P2002') {
+            return res.status(400).json({ status: 'error', message: 'A unit with this abbreviation or name already exists.' });
+        }
+        res.status(500).json({ status: 'error', message: 'Failed to create unit' });
+    }
+};
+
+export const deleteUnit = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+
+        await prisma.unit.delete({
+            where: { id }
+        });
+
+        res.status(200).json({ status: 'success', message: 'Unit deleted successfully' });
+    } catch (error) {
+        console.error("Failed to delete unit:", error);
+        res.status(500).json({ status: 'error', message: 'Failed to delete unit. It may be attached to existing ingredients.' });
+    }
+};
+
+// --- MODIFIERS ---
+export const createModifier = async (req: Request, res: Response) => {
+    try {
+        const { name } = req.body;
+
+        if (!name || name.trim() === '') {
+            return res.status(400).json({ status: 'error', message: 'Modifier name is required.' });
+        }
+
+        const newModifier = await prisma.modifier.create({
+            data: {
+                // Capitalize the first letter for consistency (e.g., "chopped" -> "Chopped")
+                name: name.trim().charAt(0).toUpperCase() + name.trim().slice(1)
+            }
+        });
+
+        res.status(201).json({ status: 'success', data: newModifier });
+    } catch (error: any) {
+        console.error("Failed to create modifier:", error);
+        if (error.code === 'P2002') {
+            return res.status(400).json({ status: 'error', message: 'A modifier with this name already exists.' });
+        }
+        res.status(500).json({ status: 'error', message: 'Failed to create modifier' });
+    }
+};
+
+export const deleteModifier = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+
+        await prisma.modifier.delete({
+            where: { id }
+        });
+
+        res.status(200).json({ status: 'success', message: 'Modifier deleted successfully' });
+    } catch (error: any) {
+        console.error("Failed to delete modifier:", error);
+        if (error.code === 'P2003') {
+            return res.status(400).json({ status: 'error', message: 'Failed to delete modifier. It is currently in use by existing recipes.' });
+        }
+        res.status(500).json({ status: 'error', message: 'Failed to delete modifier.' });
+    }
+};
+
+// -- COMMENTS --
+export const getAllComments = async (req: AuthRequest, res: Response) => {
+    try {
+        const page = parseInt(req.query.page as string) || 1;
+        const limit = parseInt(req.query.limit as string) || 10;
+        const search = (req.query.search as string) || '';
+        const sortBy = (req.query.sortBy as string) || 'createdAt';
+        const sortOrder = (req.query.sortOrder as string) || 'desc';
+
+        const skip = (page - 1) * limit;
+
+        const whereClause: any = search ? {
+            OR: [
+                { content: { contains: search, mode: 'insensitive' } },
+                { user: { email: { contains: search, mode: 'insensitive' } } },
+                { user: { alias: { contains: search, mode: 'insensitive' } } },
+                { recipe: { name: { contains: search, mode: 'insensitive' } } }
+            ]
+        } : {};
+
+        const [comments, totalCount] = await Promise.all([
+            prisma.comment.findMany({
+                where: whereClause,
+                include: {
+                    user: { select: { id: true, email: true, alias: true } },
+                    recipe: { select: { id: true, name: true, slug: true } }
+                },
+                orderBy: { [sortBy]: sortOrder },
+                skip,
+                take: limit
+            }),
+            prisma.comment.count({ where: whereClause })
+        ]);
+
+        return sendSuccess(res, {
+            comments,
+            pagination: { total: totalCount, page, limit, totalPages: Math.ceil(totalCount / limit) }
+        }, "Comments fetched successfully");
+    } catch (error: any) {
+        return sendError(res, error.message, 500);
+    }
+};
+
+export const deleteComment = async (req: Request, res: Response) => {
+    try {
+        const id = req.params.id as string;
+        await prisma.comment.delete({ where: { id } });
+        res.status(200).json({ status: 'success', message: "Comment deleted" });
+    } catch (error) {
+        res.status(500).json({ status: 'error', message: "Failed to delete comment" });
+    }
+};
+
+
+================================================================================
+FILE: server/src/controllers/authController.ts
+================================================================================
+import type { Request, Response } from 'express';
+import jwt from 'jsonwebtoken';
+import * as authService from '../services/authService.js';
+import type { AuthRequest } from '../middleware/authMiddleware.js';
+import { prisma } from '../config/db.js';
+
+// Generate Access Token (Short lived)
+const generateAccessToken = (userId: string, role: string): string => {
+    return jwt.sign(
+        { id: userId, role },
+        process.env.JWT_SECRET as string,
+        { expiresIn: '15m' } 
+    );
+};
+
+// Generate Refresh Token (Long lived)
+const generateRefreshToken = (userId: string, role: string): string => {
+    return jwt.sign(
+        { id: userId, role },
+        process.env.JWT_REFRESH_SECRET as string,
+        { expiresIn: '7d' } 
+    );
+};
+
+const setRefreshCookie = (res: Response, token: string) => {
+    res.cookie('jwt_refresh', token, {
+        httpOnly: true, 
+        secure: process.env.NODE_ENV === 'production', 
+        sameSite: 'lax', 
+        maxAge: 7 * 24 * 60 * 60 * 1000 
+    });
+};
+
+export const register = async (req: Request, res: Response) => {
+    try {
+        const { email, password, firstName, lastName, alias } = req.body;
+
+        if (!email || !password) {
+            return res.status(400).json({ status: 'error', message: 'Email and password are required.' });
+        }
+
+        const user = await authService.registerUser({ email, password, firstName, lastName, alias });
+        const accessToken = generateAccessToken(user.id, user.role);
+        const refreshToken = generateRefreshToken(user.id, user.role);
+        
+        setRefreshCookie(res, refreshToken);
+
+        return res.status(201).json({
+            status: 'success',
+            accessToken,
+            data: user,
+            message: 'Registration successful'
+        });
+    } catch (error: any) {
+        return res.status(400).json({ status: 'error', message: error.message });
+    }
+};
+
+export const login = async (req: Request, res: Response) => {
+    try {
+        const { email, password } = req.body;
+
+        if (!email || !password) {
+            return res.status(400).json({ status: 'error', message: 'Email and password are required.' });
+        }
+
+        const user = await authService.validateLogin({ email, password });
+        const accessToken = generateAccessToken(user.id, user.role);
+        const refreshToken = generateRefreshToken(user.id, user.role);
+
+        setRefreshCookie(res, refreshToken);
+
+        return res.status(200).json({
+            status: 'success',
+            token: accessToken,
+            data: user,
+            message: 'Login successful'
+        });
+    } catch (error: any) {
+        return res.status(401).json({ status: 'error', message: error.message });
+    }
+};
+
+export const updateProfile = async (req: AuthRequest, res: Response) => {
+    try {
+        const userId = req.user!.id;
+        const { firstName, lastName, alias, preferences, activeHouseholdId } = req.body;
+
+        const updatedUser = await prisma.user.update({
+            where: { id: userId },
+            data: { 
+                firstName, 
+                lastName, 
+                alias,
+                ...(preferences && { preferences }),
+                ...(activeHouseholdId && { activeHouseholdId })
+            },
+            select: { 
+                id: true, email: true, role: true, firstName: true, 
+                lastName: true, alias: true, preferences: true, activeHouseholdId: true 
+            }
+        });
+
+        res.status(200).json({ status: 'success', data: updatedUser });
+    } catch (error) {
+        res.status(500).json({ status: 'error', message: 'Failed to update profile' });
+    }
+};
+
+export const refreshSession = async (req: Request, res: Response) => {
+    try {
+        const refreshToken = req.cookies.jwt_refresh;
+        if (!refreshToken) {
+            return res.status(401).json({ status: 'error', message: 'No refresh token found' });
+        }
+
+        const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET as string) as any;
+
+        // Update lastActiveAt on session refresh
+        await prisma.user.update({
+            where: { id: decoded.id },
+            data: { lastActiveAt: new Date() }
+        });
+
+        const newAccessToken = generateAccessToken(decoded.id, decoded.role);
+
+        res.status(200).json({ status: 'success', token: newAccessToken });
+    } catch (error) {
+        res.clearCookie('jwt_refresh');
+        res.status(403).json({ status: 'error', message: 'Invalid or expired refresh token' });
+    }
+};
+
+export const logout = async (req: Request, res: Response) => {
+    res.clearCookie('jwt_refresh');
+    res.status(200).json({ status: 'success', message: 'Logged out successfully' });
+};
+
+export const getMe = async (req: AuthRequest, res: Response) => {
+  try {
+        const id = req?.user?.id as string;
+        const user = await prisma.user.findUnique({
+            where: { id: id },
+            select: { 
+                id: true, email: true, role: true,
+                firstName: true, lastName: true, alias: true,
+                preferences: true, activeHouseholdId: true,
+                activeHousehold: {
+                    select: { name: true }
+                }
+            }
+        });
+        res.json({ status: 'success', data: user });
+  } catch (error) {
+    res.status(500).json({ status: 'error', message: 'Server error' });
+  }
+};
+
+export const changePassword = async (req: AuthRequest, res: Response) => {
+    try {
+        const userId = req.user!.id;
+        const { currentPassword, newPassword } = req.body;
+
+        if (!currentPassword || !newPassword) {
+            return res.status(400).json({ status: 'error', message: 'Both current and new passwords are required.' });
+        }
+
+        if (newPassword.length < 6) {
+            return res.status(400).json({ status: 'error', message: 'New password must be at least 6 characters.' });
+        }
+
+        await authService.updatePassword(userId, currentPassword, newPassword);
+
+        res.status(200).json({ status: 'success', message: 'Password updated successfully.' });
+    } catch (error: any) {
+        if (error.message === 'Incorrect current password') {
+            return res.status(400).json({ status: 'error', message: error.message });
+        }
+        res.status(500).json({ status: 'error', message: 'Failed to change password.' });
+    }
+};
+
+
+================================================================================
+FILE: server/src/controllers/discoveryController.ts
+================================================================================
+import type { Response } from 'express';
+import { prisma } from '../config/db.js';
+import { sendSuccess, sendError } from '../utils/responseHandler.js';
+import type { AuthRequest } from '../middleware/authMiddleware.js';
+import * as recipeService from '../services/recipeService.js';
+import jwt from 'jsonwebtoken'; // <-- Don't forget to import this!
+
+export const getDiscoveryBootstrap = async (req: AuthRequest, res: Response) => {
+    try {
+        let userId = req.user?.id;
+        let activeHouseholdId = (req as any).user?.activeHouseholdId;
+
+        if (!userId && req.headers.authorization?.startsWith('Bearer ')) {
+            try {
+                const token = req.headers.authorization.split(' ')[1];
+                const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as any;
+                userId = decoded.id;
+                
+                const user = await prisma.user.findUnique({
+                    where: { id: userId },
+                    select: { activeHouseholdId: true }
+                });
+                
+                if (user) {
+                    activeHouseholdId = user.activeHouseholdId;
+                }
+            } catch (e) {
+                // If token is invalid/expired, silently ignore and treat as a guest
+            }
+        }
+
+        const [
+            categories, tags, units, ingredients, modifiers,
+            ingredientCategories, substitutionGroups, 
+            matchData
+        ] = await Promise.all([
+            // --- TAXONOMY ---
+            prisma.category.findMany({
+                orderBy: { name: 'asc' },
+                include: { subcategories: { orderBy: { name: 'asc' } } }
+            }),
+            prisma.tag.findMany({ orderBy: { name: 'asc' } }),
+            prisma.unit.findMany({ orderBy: { name: 'asc' } }),
+            prisma.ingredient.findMany({ orderBy: { name: 'asc' } }),
+            prisma.modifier.findMany({ orderBy: { name: 'asc' } }),
+            prisma.ingredientCategory.findMany({ orderBy: { order: 'asc' } }),
+            prisma.substitutionGroup.findMany({ orderBy: { name: 'asc' } }),
+
+            // --- RECIPES ---
+            recipeService.getMatches(
+                userId,
+                activeHouseholdId,
+                {}, 
+                { page: 1, limit: 12 }
+            )
+        ]);
+
+        // Assemble the DTO
+        const discoveryDTO = {
+            taxonomy: { 
+                categories, tags, units, ingredients, modifiers,
+                ingredientCategories, substitutionGroups
+            },
+            recipes: matchData.recipes,
+            totalRecipes: matchData.totalCount
+        };
+
+        return sendSuccess(res, discoveryDTO, "Discovery bootstrap loaded");
+    } catch (error) {
+        console.error("Bootstrap Error:", error);
+        return sendError(res, "Failed to load discovery data", 500);
+    }
+};
+
+
+================================================================================
+FILE: server/src/controllers/householdController.ts
+================================================================================
+import type { Response } from 'express';
+import * as householdService from '../services/householdService.js';
+import { sendSuccess, sendError } from '../utils/responseHandler.js';
+import type { AuthRequest } from '../middleware/authMiddleware.js';
+
+
+export const getHousehold = async (req: AuthRequest, res: Response) => {
+    try {
+        const householdId = req.user!.activeHouseholdId;
+        const data = await householdService.getHouseholdDetails(householdId);
+        return sendSuccess(res, data, "Household retrieved successfully");
+    } catch (error) {
+        return sendError(res, "Failed to retrieve household", 500, error);
+    }
+};
+
+export const toggleMemberRole = async (req: AuthRequest, res: Response) => {
+    try {
+        const { targetUserId } = req.body;
+        await householdService.toggleMemberRole(req.user!.id, req.user!.activeHouseholdId, targetUserId);
+        return sendSuccess(res, null, "Household member role updated");
+    } catch (err: any) { return sendError(res, err.message, 400); }
+};
+
+export const inviteMember = async (req: AuthRequest, res: Response) => {
+    try {
+        const { email } = req.body; 
+        const householdId = req.user!.activeHouseholdId;
+
+        // Block empty requests
+        if (!email || email.trim() === '') {
+            return sendError(res, "Recipient email is required.", 400);
+        }
+
+        const invite = await householdService.createInvite(householdId, email);
+        const inviteLink = `${process.env.CLIENT_URL || 'http://localhost:5173'}/join/${invite.token}`;
+        
+        return sendSuccess(res, { inviteLink }, "Invite link generated successfully.");
+    } catch (error: any) {
+        return sendError(res, error.message || "Failed to generate invite", 500);
+    }
+};
+
+export const joinHousehold = async (req: AuthRequest, res: Response) => {
+    try {
+        const userId = req.user!.id;
+        const { token } = req.body;
+
+        if (!req.body) {
+            return sendError(res, "Request body is missing. Ensure Content-Type is application/json", 400);
+        }
+
+        if (!token) return sendError(res, "Invite token is required", 400);
+
+        const result = await householdService.acceptInvite(userId, token);
+        return sendSuccess(res, result, "Successfully joined household!");
+    } catch (error: any) {
+        return sendError(res, error.message || "Failed to join household", 400, error);
+    }
+};
+
+export const updateName = async (req: AuthRequest, res: Response) => {
+    try {
+        const { name } = req.body;
+        if (!name) return sendError(res, "Name is required", 400);
+        
+        const updated = await householdService.updateHouseholdName(req.user!.activeHouseholdId, req.user!.id, name);
+        return sendSuccess(res, updated, "Household name updated");
+    } catch (err: any) { return sendError(res, err.message, 400); }
+};
+
+export const leaveHousehold = async (req: AuthRequest, res: Response) => {
+    try {
+        const result = await householdService.leaveHousehold(req.user!.id, req.user!.activeHouseholdId);
+        return sendSuccess(res, result, "Successfully left household");
+    } catch (err: any) { return sendError(res, err.message, 400); }
+};
+
+export const removeMember = async (req: AuthRequest, res: Response) => {
+    try {
+        const { targetUserId } = req.body;
+        await householdService.removeMember(req.user!.id, req.user!.activeHouseholdId, targetUserId);
+        return sendSuccess(res, null, "Member removed");
+    } catch (err: any) { return sendError(res, err.message, 400); }
+};
+
+export const getMyInvites = async (req: AuthRequest, res: Response) => {
+    try {
+        // Assume req.user.email is populated by auth middleware
+        const invites = await householdService.getUserInboundInvites(req.user!.email!);
+        return sendSuccess(res, invites, "Invites retrieved");
+    } catch (err: any) { return sendError(res, err.message, 400); }
+};
+
+export const rejectInvite = async (req: AuthRequest, res: Response) => {
+    try {
+        const { inviteId } = req.body;
+        await householdService.rejectInvite(inviteId, req.user!.email!);
+        return sendSuccess(res, null, "Invite rejected");
+    } catch (err: any) { return sendError(res, err.message, 400); }
+};
+
+export const revokeInvite = async (req: AuthRequest, res: Response) => {
+    try {
+        const { inviteId } = req.body;
+        await householdService.revokeInvite(req.user!.id, req.user!.activeHouseholdId, inviteId);
+        return sendSuccess(res, null, "Invite revoked successfully");
+    } catch (err: any) { 
+        return sendError(res, err.message, 400); 
+    }
+};
+
+export const getStaples = async (req: AuthRequest, res: Response) => {
+    try {
+        const staples = await householdService.getHouseholdStaples(req.user!.activeHouseholdId);
+        return sendSuccess(res, staples, "Staples retrieved successfully");
+    } catch (err: any) { 
+        return sendError(res, err.message, 400); 
+    }
+};
+
+export const toggleStaple = async (req: AuthRequest, res: Response) => {
+    try {
+        const { ingredientId } = req.body;
+        if (!ingredientId) return sendError(res, "Ingredient ID is required", 400);
+
+        const result = await householdService.toggleHouseholdStaple(req.user!.activeHouseholdId, ingredientId);
+        return sendSuccess(res, result, "Staple toggled successfully");
+    } catch (err: any) { 
+        return sendError(res, err.message, 400); 
+    }
+};
+
+
+================================================================================
+FILE: server/src/controllers/pantryController.ts
+================================================================================
+import type { Response } from 'express';
+import * as pantryService from '../services/pantryService.js';
+import { sendSuccess, sendError } from '../utils/responseHandler.js';
+import type { AuthRequest } from '../middleware/authMiddleware.js';
+
+export const getPantry = async (req: AuthRequest, res: Response) => {
+  try {
+    const householdId = req.user!.activeHouseholdId; 
+    
+    const data = await pantryService.fetchHouseholdPantry(householdId);
+    return sendSuccess(res, data, "Household pantry retrieved successfully");
+  } catch (error) {
+    return sendError(res, "Could not fetch pantry", 500, error);
+  }
+};
+
+export const savePantry = async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const householdId = req.user!.activeHouseholdId;
+    const { items } = req.body;
+
+    if (!Array.isArray(items)) {
+      return sendError(res, "items must be an array of objects", 400);
+    }
+
+    await pantryService.updateHouseholdPantry(householdId, items, userId);
+    return sendSuccess(res, null, "Household pantry updated successfully");
+  } catch (error) {
+    return sendError(res, "Failed to save pantry items", 500, error);
+  }
+};
+
+export const bulkAddToPantry = async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const householdId = req.user!.activeHouseholdId;
+    const { items } = req.body;
+
+    if (!Array.isArray(items)) {
+      return sendError(res, "items must be an array of objects", 400);
+    }
+
+    await pantryService.appendToHouseholdPantry(householdId, items, userId);
+    return sendSuccess(res, null, "Items added to household pantry successfully");
+  } catch (error) {
+    return sendError(res, "Failed to bulk add pantry items", 500, error);
+  }
+};
+
+export const bulkRemoveFromPantry = async (req: AuthRequest, res: Response) => {
+  try {
+    const householdId = req.user!.activeHouseholdId;
+    const { ingredientIds } = req.body;
+
+    if (!Array.isArray(ingredientIds)) {
+      return sendError(res, "ingredientIds must be an array of strings", 400);
+    }
+
+    // You will need to ensure this service method exists in pantryService.ts
+    await pantryService.removeMultipleFromHouseholdPantry(householdId, ingredientIds);
+    
+    return sendSuccess(res, null, "Items removed from household pantry successfully");
+  } catch (error) {
+    return sendError(res, "Failed to bulk remove pantry items", 500, error);
+  }
+};
+
+
+
+================================================================================
+FILE: server/src/controllers/recipeController.ts
+================================================================================
+import type { Request, Response } from 'express';
+import * as recipeService from '../services/recipeService.js';
+import { sendSuccess, sendError } from '../utils/responseHandler.js';
+import { prisma } from '../config/db.js';
+import type { AuthRequest } from '../middleware/authMiddleware.js';
+import { deleteLocalFile } from './uploadController.js';
+import jwt from 'jsonwebtoken';
+import fs from 'fs/promises';
+import path from 'path';
+
+export const getMatches = async (req: Request, res: Response) => {
+  try {
+    let userId = (req as any).user?.id;
+    let activeHouseholdId = (req as any).user?.activeHouseholdId;
+
+    // The manual fallback for routes not wrapped in requireAuth
+    if (!userId && req.headers.authorization?.startsWith('Bearer ')) {
+        try {
+            const token = req.headers.authorization.split(' ')[1];
+            const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as any;
+            userId = decoded.id;
+            
+            const user = await prisma.user.findUnique({
+                where: { id: userId },
+                select: { activeHouseholdId: true }
+            });
+            
+            if (user) {
+                activeHouseholdId = user.activeHouseholdId;
+            }
+        } catch (e) {
+            // Ignore token errors here, they just get treated as a guest
+        }
+    }
+
+    const { 
+      categoryId, subcategoryId, search, tags, includeIngredients, 
+      excludeIngredients, favoritesOnly, matchOnly, showStaples, allowSubstitutions,
+      sort, page, limit, scope, minRating, maxTime
+    } = req.query;
+    
+    const filters = {
+      categoryId: categoryId as string,
+      subcategoryId: subcategoryId as string,
+      search: search as string,
+      tags: tags as string,
+      includeIngredients: includeIngredients as string,
+      excludeIngredients: excludeIngredients as string,
+      favoritesOnly: favoritesOnly as string,
+      matchOnly: matchOnly as string,
+      showStaples: showStaples as string,
+      allowSubstitutions: allowSubstitutions as string,
+      scope: scope as 'all' | 'household' | 'mine',
+      sort: sort as string,
+      minRating: minRating as string,
+      maxTime: maxTime as string
+    };
+    
+    const pagination = {
+      page: parseInt(page as string) || 1,
+      limit: parseInt(limit as string) || 12,
+    };
+
+    const matchData = await recipeService.getMatches(userId, activeHouseholdId, filters, pagination);
+    
+    return sendSuccess(res, matchData, "Recipe matches found");
+  } catch (error) {
+    return sendError(res, "Failed to match recipes", 500, error);
+  }
+};
+
+export const getCategories = async (req: Request, res: Response) => {
+    try {
+        const categories = await prisma.category.findMany({ orderBy: { name: 'asc' } });
+        return sendSuccess(res, categories, "Categories retrieved successfully");
+    } catch (error) {
+        return sendError(res, "Could not fetch categories", 500, error);
+    }
+};
+
+export const getTags = async (req: Request, res: Response) => {
+    try {
+        const tags = await prisma.tag.findMany({ orderBy: { name: 'asc' } });
+        return sendSuccess(res, tags, "Tags retrieved successfully");
+    } catch (error) {
+        return sendError(res, "Could not fetch tags", 500, error);
+    }
+};
+
+export const getTaxonomy = async (req: Request, res: Response) => {
+    try {
+        const [
+            categories, tags, units, ingredients, modifiers,
+            ingredientCategories, substitutionGroups // [NEW]
+        ] = await Promise.all([
+            prisma.category.findMany({ 
+                orderBy: { name: 'asc' },
+                include: { subcategories: { orderBy: { name: 'asc' } } }
+            }),
+            prisma.tag.findMany({ orderBy: { name: 'asc' } }),
+            prisma.unit.findMany({ orderBy: { name: 'asc' } }),
+            prisma.ingredient.findMany({ 
+                orderBy: { name: 'asc' },
+                include: { user: { select: { id: true, email: true, firstName: true, lastName: true, alias: true } } }
+            }),
+            prisma.modifier.findMany({ orderBy: { name: 'asc' } }),
+            
+            prisma.ingredientCategory.findMany({ orderBy: { order: 'asc' } }),
+            prisma.substitutionGroup.findMany({ orderBy: { name: 'asc' } })
+        ]);
+        
+        return sendSuccess(res, { 
+            categories, tags, units, ingredients, modifiers,
+            ingredientCategories, substitutionGroups
+        }, "Taxonomy retrieved");
+    } catch (error) {
+        return sendError(res, "Could not fetch taxonomy", 500, error);
+    }
+};
+
+export const createRecipe = async (req: AuthRequest, res: Response) => {
+    try {
+        const userId = req.user!.id; 
+        const activeHouseholdId = req.user!.activeHouseholdId;
+        const { userId: fakeId, ...recipeData } = req.body; 
+
+      if (!recipeData.name || !recipeData.categoryId || !recipeData.instructions) {
+        return res.status(400).json({ status: 'error', message: 'Missing required fields' });
+      }
+
+      if (!recipeData.ingredients || recipeData.ingredients.length === 0) {
+        return res.status(400).json({ status: 'error', message: 'A recipe must have at least one ingredient.' });
+      }
+
+        const newRecipe = await recipeService.createRecipe(userId, activeHouseholdId, recipeData);
+
+        return res.status(201).json({ status: 'success', data: newRecipe });
+    } catch (error: any) {
+        return res.status(500).json({ status: 'error', message: error.message });
+    }
+};
+
+export const updateRecipe = async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const userId = req.user!.id;
+    const userRole = req.user!.role;
+    const recipeData = req.body;
+
+    if (typeof id !== 'string') {
+      return res.status(400).json({ status: 'error', message: 'Invalid recipe ID format' });
+    }
+
+    const existingRecipe = await prisma.recipe.findUnique({ 
+        where: { id }, select: { imageUrl: true } 
+    });
+
+    const updatedRecipe = await recipeService.updateRecipe(id, userId, recipeData, userRole);
+
+    if (existingRecipe?.imageUrl && existingRecipe.imageUrl !== recipeData.imageUrl) {
+        await deleteLocalImage(existingRecipe.imageUrl);
+    }
+
+    return res.status(200).json({
+        status: 'success',
+        data: updatedRecipe,
+        message: 'Recipe updated successfully'
+    });
+  } catch (error: any) {
+    console.error("Error updating recipe:", error);
+    return res.status(500).json({ status: 'error', message: error.message });
+  }
+};
+
+export const deleteRecipe = async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const userId = req.user!.id;
+    const userRole = req.user!.role;
+
+    if (!id || typeof id !== 'string') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'A valid Recipe ID string is required'
+      });
+    }
+
+    const existingRecipe = await prisma.recipe.findUnique({
+      where: { id },
+      select: { imageUrl: true, images: { select: { url: true } } }
+    });
+
+    await recipeService.deleteRecipe(id, userId, userRole);
+
+    if (existingRecipe) {
+      const urlsToDelete = new Set<string>();
+      if (existingRecipe.imageUrl) urlsToDelete.add(existingRecipe.imageUrl);
+      if (existingRecipe.images) {
+        for (const img of existingRecipe.images) {
+          if (img.url) urlsToDelete.add(img.url);
+        }
+      }
+      for (const url of urlsToDelete) {
+        await deleteLocalFile(url);
+      }
+    }
+
+    return res.status(200).json({
+      status: 'success',
+      message: 'Recipe deleted successfully'
+    });
+  } catch (error: any) {
+    if (error.message === "Unauthorized or Recipe not found.") {
+      return res.status(403).json({ status: 'error', message: error.message });
+    }
+
+    console.error("Error deleting recipe:", error);
+    if (error.code === 'P2025') {
+      return res.status(404).json({ status: 'error', message: 'Recipe not found' });
+    }
+    return res.status(500).json({ status: 'error', message: error.message });
+  }
+};
+
+export const getRecipeDetail = async (req: Request, res: Response) => {
+  const slug = req.params.slug as string;
+  let userId = (req as any).user?.id || req.query.userId as string | undefined;
+  let activeHouseholdId = (req as any).user?.activeHouseholdId;
+
+  if (!activeHouseholdId && req.headers.authorization?.startsWith('Bearer ')) {
+      try {
+          const token = req.headers.authorization.split(' ')[1];
+          const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as any;
+          userId = decoded.id; // Also guarantees userId is accurate
+          
+          const user = await prisma.user.findUnique({
+              where: { id: userId },
+              select: { activeHouseholdId: true }
+          });
+          
+          if (user) {
+              activeHouseholdId = user.activeHouseholdId;
+          }
+      } catch (e) {
+          // Ignore token errors here, they just get treated as a guest
+      }
+  }
+
+  if (!slug) return res.status(400).json({ status: 'error', message: 'Missing slug' });
+
+  try {
+    const recipeDto = await recipeService.getRecipeBySlug(slug, userId, activeHouseholdId);
+    if (!recipeDto) return res.status(404).json({ status: 'error', message: 'Recipe not found or private' });
+    res.status(200).json({ status: 'success', data: recipeDto });
+  } catch (error) {
+    res.status(500).json({ status: 'error', message: 'Server error' });
+  }
+};
+
+export const handleToggleFavorite = async (req: AuthRequest, res: Response) => {
+  const slug = req.params.slug as string;
+  const userId = req.user!.id;
+  const activeHouseholdId = req.user!.activeHouseholdId;
+
+  if (!slug) return res.status(400).json({ status: 'error', message: 'Missing recipe slug' });
+
+  try {
+    const result = await recipeService.toggleRecipeFavorite(userId, activeHouseholdId, slug);
+    res.status(200).json({ status: 'success', data: result });
+  } catch (error: any) {
+    const statusCode = error.message === 'Recipe not found' ? 404 : 500;
+    res.status(statusCode).json({ status: 'error', message: error.message });
+  }
+};
+
+export const getFavorites = async (req: AuthRequest, res: Response) => {
+  const userId = req.user!.id;
+  const activeHouseholdId = req.user!.activeHouseholdId;
+
+  try {
+    const favorites = await recipeService.getFavoriteRecipes(userId, activeHouseholdId);
+    res.status(200).json({ status: 'success', data: favorites });
+  } catch (error: any) {
+    res.status(500).json({ status: 'error', message: 'Failed to retrieve favorites' });
+  }
+};
+
+export const createComment = async (req: AuthRequest, res: Response) => {
+    try {
+        const { content, rating } = req.body;
+        const userId = req.user!.id;
+        const recipeId = req.params.id as string;
+
+        const newComment = await prisma.comment.create({
+            data: { 
+                content, 
+                rating: rating ? Number(rating) : null, 
+                userId,
+                recipeId 
+            },
+            include: { 
+                user: { 
+                    select: { 
+                        email: true,
+                        firstName: true,
+                        lastName: true,
+                        alias: true
+                    } 
+                } 
+            }
+        });
+
+        res.status(201).json({ status: 'success', data: newComment });
+    } catch (error) {
+        console.error("Comment Post Error:", error);
+        res.status(500).json({ status: 'error', message: "Failed to post comment" });
+    }
+};
+
+export const deleteUserComment = async (req: AuthRequest, res: Response) => {
+    try {
+        const commentId = req.params.commentId as string;
+        const userId = req.user!.id;
+        const userRole = req.user!.role;
+
+        const comment = await prisma.comment.findUnique({ where: { id: commentId }});
+        if (!comment || (comment.userId !== userId && userRole !== 'ADMIN')) {
+            return res.status(403).json({ status: 'error', message: 'Unauthorized' });
+        }
+
+        await prisma.comment.delete({ where: { id: commentId } });
+        res.status(200).json({ status: 'success', message: 'Comment deleted' });
+    } catch (error) {
+        res.status(500).json({ status: 'error', message: 'Failed to delete comment' });
+    }
+};
+
+export const getAuthoredRecipes = async (req: AuthRequest, res: Response) => {
+    try {
+        const userId = req.user!.id;
+        const activeHouseholdId = req.user!.activeHouseholdId;
+        const recipes = await recipeService.getAuthoredRecipes(userId, activeHouseholdId);
+        res.status(200).json({ status: 'success', data: recipes });
+    } catch (error) {
+        res.status(500).json({ status: 'error', message: 'Failed to fetch authored recipes' });
+    }
+};
+
+const deleteLocalImage = async (imageUrl?: string | null) => {
+    if (!imageUrl || !imageUrl.startsWith('/uploads/')) return;
+    try {
+        const filename = path.basename(imageUrl);
+        const filePath = path.join(process.cwd(), 'public/uploads', filename);
+        await fs.unlink(filePath);
+    } catch (err: any) {
+        if (err.code !== 'ENOENT') console.error('Failed to delete old recipe image:', err);
+    }
+};
+
+export const createIngredient = async (req: AuthRequest, res: Response) => {
+    try {
+        const { name, categoryId, isDefaultStaple } = req.body;
+        const userId = req.user?.id;
+        const ingredient = await prisma.ingredient.create({
+            data: { 
+                name, 
+                categoryId: categoryId || null, 
+                isDefaultStaple: !!isDefaultStaple,
+                userId: userId || null
+            },
+            include: { user: { select: { id: true, email: true, firstName: true, lastName: true, alias: true } } }
+        });
+        return sendSuccess(res, ingredient, "Ingredient created successfully");
+    } catch (error: any) {
+        return sendError(res, error.message || "Failed to create ingredient", 500, error);
+    }
+};
+
+
+================================================================================
+FILE: server/src/controllers/__tests__/recipeController.test.ts
+================================================================================
+// src/controllers/__tests__/recipeController.test.ts
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { Request, Response } from 'express';
+import jwt from 'jsonwebtoken';
+import fs from 'fs/promises';
+
+// Import the controller to test
+import * as recipeController from '../recipeController.js';
+
+// Import modules to mock
+import * as recipeService from '../../services/recipeService.js';
+import { sendSuccess, sendError } from '../../utils/responseHandler.js';
+import { prisma } from '../../config/db.js';
+
+// --- MOCK DEFINITIONS ---
+
+vi.mock('../../services/recipeService.js');
+vi.mock('../../utils/responseHandler.js');
+vi.mock('jsonwebtoken');
+vi.mock('fs/promises');
+
+// Mock Prisma deeply
+vi.mock('../../config/db.js', () => ({
+  prisma: {
+    category: { findMany: vi.fn() },
+    tag: { findMany: vi.fn() },
+    unit: { findMany: vi.fn() },
+    ingredient: { findMany: vi.fn() },
+    modifier: { findMany: vi.fn() },
+    ingredientCategory: { findMany: vi.fn() },
+    substitutionGroup: { findMany: vi.fn() },
+    user: { findUnique: vi.fn() },
+    recipe: { findUnique: vi.fn() },
+    comment: { create: vi.fn(), findUnique: vi.fn(), delete: vi.fn() }
+  }
+}));
+
+// --- HELPER FUNCTIONS ---
+
+const mockRequest = (overrides = {}) => {
+  return {
+    query: {},
+    params: {},
+    body: {},
+    headers: {},
+    user: undefined, // Used for AuthRequest
+    ...overrides,
+  } as unknown as Request;
+};
+
+const mockResponse = () => {
+  const res = {} as Response;
+  res.status = vi.fn().mockReturnValue(res);
+  res.json = vi.fn().mockReturnValue(res);
+  return res;
+};
+
+// --- TESTS ---
+
+describe('Recipe Controller', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  describe('getCategories', () => {
+    it('should return categories successfully', async () => {
+      const req = mockRequest();
+      const res = mockResponse();
+      const mockCategories = [{ id: '1', name: 'Dinner' }];
+      
+      // Mock the Prisma call
+      vi.mocked(prisma.category.findMany).mockResolvedValue(mockCategories as any);
+
+      await recipeController.getCategories(req, res);
+
+      expect(prisma.category.findMany).toHaveBeenCalledWith({ orderBy: { name: 'asc' } });
+      expect(sendSuccess).toHaveBeenCalledWith(res, mockCategories, "Categories retrieved successfully");
+    });
+
+    it('should handle database errors', async () => {
+      const req = mockRequest();
+      const res = mockResponse();
+      const dbError = new Error('DB connection failed');
+      
+      vi.mocked(prisma.category.findMany).mockRejectedValue(dbError);
+
+      await recipeController.getCategories(req, res);
+
+      expect(sendError).toHaveBeenCalledWith(res, "Could not fetch categories", 500, dbError);
+    });
+  });
+
+  describe('getMatches', () => {
+    it('should extract user info from token fallback and call service with parsed filters', async () => {
+      const req = mockRequest({
+        headers: { authorization: 'Bearer valid-token' },
+        query: { page: '2', limit: '20', scope: 'household' }
+      });
+      const res = mockResponse();
+      const mockUserId = 'user-123';
+      const mockHouseholdId = 'household-456';
+      
+      // Mock JWT decoding and DB user lookup
+      vi.mocked(jwt.verify).mockReturnValue({ id: mockUserId } as any);
+      vi.mocked(prisma.user.findUnique).mockResolvedValue({ activeHouseholdId: mockHouseholdId } as any);
+      vi.mocked(recipeService.getMatches).mockResolvedValue({ recipes: [], total: 0 } as any);
+
+      await recipeController.getMatches(req, res);
+
+      expect(jwt.verify).toHaveBeenCalledWith('valid-token', process.env.JWT_SECRET);
+      expect(prisma.user.findUnique).toHaveBeenCalledWith({
+        where: { id: mockUserId },
+        select: { activeHouseholdId: true }
+      });
+
+      // Verify the service was called with the correct extracted and parsed data
+      expect(recipeService.getMatches).toHaveBeenCalledWith(
+        mockUserId,
+        mockHouseholdId,
+        expect.objectContaining({ scope: 'household' }),
+        { page: 2, limit: 20 }
+      );
+      
+      expect(sendSuccess).toHaveBeenCalled();
+    });
+  });
+
+  describe('createRecipe', () => {
+    it('should return 400 if required fields are missing', async () => {
+      const req = mockRequest({
+        user: { id: 'user-1', activeHouseholdId: 'house-1' },
+        body: { name: 'Incomplete Recipe' } // Missing categoryId and instructions
+      });
+      const res = mockResponse();
+
+      await recipeController.createRecipe(req as any, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ status: 'error', message: 'Missing required fields' });
+      expect(recipeService.createRecipe).not.toHaveBeenCalled();
+    });
+
+    it('should successfully create a recipe and return 201', async () => {
+      const req = mockRequest({
+        user: { id: 'user-1', activeHouseholdId: 'house-1' },
+        body: { 
+          name: 'Good Recipe', 
+          categoryId: 'cat-1', 
+          instructions: 'Cook it',
+          ingredients: [{ id: 'ing-1' }]
+        }
+      });
+      const res = mockResponse();
+      const createdRecipe = { id: 'recipe-1', name: 'Good Recipe' };
+
+      vi.mocked(recipeService.createRecipe).mockResolvedValue(createdRecipe as any);
+
+      await recipeController.createRecipe(req as any, res);
+
+      expect(recipeService.createRecipe).toHaveBeenCalledWith('user-1', 'house-1', expect.any(Object));
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(res.json).toHaveBeenCalledWith({ status: 'success', data: createdRecipe });
+    });
+  });
+
+  describe('deleteRecipe', () => {
+    it('should delete recipe and unlink local image if present', async () => {
+      const req = mockRequest({
+        params: { id: 'recipe-123' },
+        user: { id: 'user-1', role: 'ADMIN' }
+      });
+      const res = mockResponse();
+      
+      // Mock finding an existing recipe with an image[cite: 3]
+      vi.mocked(prisma.recipe.findUnique).mockResolvedValue({ imageUrl: '/uploads/test-image.jpg' } as any);
+      vi.mocked(recipeService.deleteRecipe).mockResolvedValue({ id: 'recipe-123' } as any);
+
+      await recipeController.deleteRecipe(req as any, res);
+
+      expect(prisma.recipe.findUnique).toHaveBeenCalledWith({
+        where: { id: 'recipe-123' }, select: { imageUrl: true, images: { select: { url: true } } }
+      });
+      expect(recipeService.deleteRecipe).toHaveBeenCalledWith('recipe-123', 'user-1', 'ADMIN');
+      
+      // Verify fs.unlink was called for the image
+      expect(fs.unlink).toHaveBeenCalledTimes(1);
+      
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ status: 'success', message: 'Recipe deleted successfully' });
+    });
+  });
+});
+
+================================================================================
+FILE: server/src/controllers/uploadController.ts
+================================================================================
+import type { Request, Response } from 'express';
+import { sendSuccess, sendError } from '../utils/responseHandler.js';
+import sharp from 'sharp';
+import path from 'path';
+import crypto from 'crypto';
+import fs from 'fs/promises';
+import type { AuthRequest } from '../middleware/authMiddleware.js';
+
+const uploadBaseDir = path.join(process.cwd(), 'public/uploads');
+
+export const uploadImage = async (req: AuthRequest, res: Response) => {
+    try {
+        if (!req.file) {
+            return res.status(400).json({ status: 'error', message: 'No file uploaded' });
+        }
+
+        // Organize by Year/Month subdirectories
+        const now = new Date();
+        const year = now.getFullYear().toString();
+        const month = (now.getMonth() + 1).toString().padStart(2, '0');
+        
+        const subDir = path.join('recipes', year, month);
+        const fullSubDir = path.join(uploadBaseDir, subDir);
+        
+        await fs.mkdir(fullSubDir, { recursive: true });
+
+        // Generate a random filename with a .webp extension
+        const randomName = crypto.randomBytes(16).toString('hex');
+        const filename = `${randomName}.webp`;
+        const outputPath = path.join(fullSubDir, filename);
+
+        // Compress and resize using Sharp
+        await sharp(req.file.buffer)
+            .resize({ 
+                width: 1200, 
+                height: 1200, 
+                fit: 'inside',
+                withoutEnlargement: true 
+            })
+            .webp({ quality: 80 })
+            .toFile(outputPath);
+
+        const fileUrl = `/uploads/${subDir}/${filename}`.replace(/\\/g, '/'); 
+        return res.status(200).json({ status: 'success', imageUrl: fileUrl });
+
+    } catch (error) {
+        console.error('Image processing error:', error);
+        return res.status(500).json({ status: 'error', message: 'Failed to process image' });
+    }
+};
+
+export const deleteLocalFile = async (imageUrl?: string | null) => {
+    if (!imageUrl || !imageUrl.startsWith('/uploads/')) return;
+    try {
+        const relativePath = imageUrl.replace(/^\/uploads\//, '');
+        const filePath = path.join(uploadBaseDir, relativePath);
+        await fs.unlink(filePath);
+    } catch (err: any) {
+        if (err.code !== 'ENOENT') console.error('Failed to delete recipe image:', err);
+    }
+};
+
+export const deleteImage = async (req: AuthRequest, res: Response) => {
+    try {
+        const { imageUrl } = req.body;
+        if (!imageUrl || !imageUrl.startsWith('/uploads/')) {
+            return res.status(400).json({ status: 'error', message: 'Invalid image URL' });
+        }
+
+        await deleteLocalFile(imageUrl);
+        return res.status(200).json({ status: 'success', message: 'File deleted' });
+    } catch (error: any) {
+        if (error.code === 'ENOENT') {
+            return res.status(200).json({ status: 'success', message: 'File already deleted' });
+        }
+        console.error('File deletion error:', error);
+        return res.status(500).json({ status: 'error', message: 'Failed to delete image' });
+    }
+};
+
+
+================================================================================
+FILE: server/src/index.ts
+================================================================================
+import express from 'express';
+import cors from 'cors';
+import { pool } from './config/db.js';
+import pantryRoutes from './routes/pantryRoutes.js';
+import { errorHandler } from './middleware/errorHandler.js';
+import recipeRoutes from './routes/recipeRoutes.js';
+import uploadRoutes from './routes/uploadRoutes.js';
+import authRoutes from './routes/authRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
+import householdRoutes from './routes/householdRoutes.js';
+import discoveryRoutes from './routes/discoveryRoutes.js';
+import { tokenBucketLimiter } from './middleware/rateLimiter.js';
+import cookieParser from 'cookie-parser';
+import path from 'path';
+
+const app = express();
+app.set('trust proxy', 1);
+const PORT = 5000;
+
+app.use(cors({
+    origin: process.env.CLIENT_URL ? process.env.CLIENT_URL.split(',') : [],
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization']
+}));
+app.use(express.json());
+app.use(cookieParser());
+
+app.use('/api', tokenBucketLimiter);
+
+// Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/discovery', discoveryRoutes)
+app.use('/api/pantry', pantryRoutes);
+app.use('/api/household', householdRoutes)
+app.use('/api/recipes', recipeRoutes);
+app.use('/api/upload', uploadRoutes);
+app.use('/api/admin', adminRoutes);
+app.use('/uploads', express.static(path.join(process.cwd(), 'public/uploads')));
+
+// This serves the CSS, JS, and images compiled by Vite
+app.use(express.static(path.join(process.cwd(), 'public')));
+
+app.get(/.*/, (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/uploads')) {
+        return next();
+    }
+    // Otherwise, serve the React app
+    res.sendFile(path.join(process.cwd(), 'public', 'index.html'));
+});
+
+app.use(errorHandler);
+
+// Startup Verification
+(async () => {
+  try {
+    const client = await pool.connect();
+    await client.query('SELECT 1');
+    client.release();
+    console.log("✅ Database and Server are ready!");
+    
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`🚀 Running at http://localhost:${PORT}`);
+    });
+  } catch (err) {
+    console.error("❌ Startup failed:", err);
+  }
+})();
+
+
+================================================================================
+FILE: server/src/middleware/authMiddleware.ts
+================================================================================
+import type { Request, Response, NextFunction } from 'express';
+import jwt from 'jsonwebtoken';
+import { prisma } from '../config/db.js';
+
+export interface AuthRequest extends Request {
+    user?: {
+        id: string;
+        email: string;
+        role: string;
+        activeHouseholdId: string;
+    };
+}
+
+export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization;
+
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({ 
+            status: 'error', 
+            message: 'Unauthorized: No token provided.' 
+        });
+    }
+
+    const token = authHeader.split(' ')[1];
+
+    try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as { id: string, role: string };
+        
+        const user = await prisma.user.findUnique({
+            where: { id: decoded.id },
+            select: { activeHouseholdId: true, email: true }
+        });
+
+        if (!user || !user.activeHouseholdId) {
+            return res.status(401).json({ 
+                status: 'error', 
+                message: 'Unauthorized: Invalid user or household state.' 
+            });
+        }
+        
+        req.user = {
+            id: decoded.id,
+            email: user.email,
+            role: decoded.role,
+            activeHouseholdId: user.activeHouseholdId
+        };
+        
+        next();
+    } catch (error) {
+        return res.status(401).json({ 
+            status: 'error', 
+            message: 'Unauthorized: Invalid or expired token.' 
+        });
+    }
+};
+
+export const requireAdmin = (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (!req.user) {
+        return res.status(401).json({ status: 'error', message: 'Unauthorized: Please log in.' });
+    }
+
+    if (req.user.role !== 'ADMIN' && req.user.role !== 'ROOT') {
+        return res.status(403).json({ 
+            status: 'error', 
+            message: 'Forbidden: Admin access required.' 
+        });
+    }
+
+    next();
+};
+
+export const requireTrusted = (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (!req.user) {
+        return res.status(401).json({ status: 'error', message: 'Unauthorized: Please log in.' });
+    }
+
+    if (req.user.role !== 'ADMIN' && req.user.role !== 'TRUSTED' && req.user.role !== 'ROOT') {
+        return res.status(403).json({ 
+            status: 'error', 
+            message: 'Forbidden: Trusted or Admin access required.' 
+        });
+    }
+
+    next();
+};
+
+
+================================================================================
+FILE: server/src/middleware/errorHandler.ts
+================================================================================
+import type { Request, Response, NextFunction } from 'express';
+
+export const errorHandler = (err: any, req: Request, res: Response, next: NextFunction) => {
+  console.error("❌ Global Error:", err.message);
+
+  // Prisma unique constraint error
+  if (err.code === 'P2002') {
+    return res.status(400).json({ error: "A record with this value already exists." });
+  }
+
+  res.status(500).json({ 
+    error: process.env.NODE_ENV === 'production' ? "Internal Server Error" : err.message 
+  });
+};
+
+
+================================================================================
+FILE: server/src/middleware/handleUpload.ts
+================================================================================
+import type { Request, Response, NextFunction } from 'express';
+import multer from 'multer';
+
+const storage = multer.memoryStorage();
+const upload = multer({ 
+    storage,
+    limits: { fileSize: 10 * 1024 * 1024 } // 10MB max upload limit
+});
+
+
+export const handleUpload = (req: Request, res: Response, next: NextFunction) => {
+    upload.single('image')(req, res, (err) => {
+        if (err instanceof multer.MulterError) {
+            // Catch the specific file size limit error
+            if (err.code === 'LIMIT_FILE_SIZE') {
+                return res.status(400).json({ 
+                    status: 'error', 
+                    message: 'Image size exceeds the 10MB limit. Please choose a smaller file.' 
+                });
+            }
+            // Catch any other multer errors (e.g., unexpected field)
+            return res.status(400).json({ 
+                status: 'error', 
+                message: err.message 
+            });
+        } else if (err) {
+            // Catch any non-multer errors
+            return res.status(500).json({ 
+                status: 'error', 
+                message: 'An unknown error occurred during upload.' 
+            });
+        }
+        
+        // If no errors, proceed to your actual uploadImage controller
+        next();
+    });
+};
+
+================================================================================
+FILE: server/src/middleware/rateLimiter.ts
+================================================================================
+import { RateLimiterMemory } from 'rate-limiter-flexible';
+import type { Request, Response, NextFunction } from 'express';
+
+// Define the Token Bucket
+const authLimiter = new RateLimiterMemory({
+    points: 50,         // Bucket capacity: Maximum burst of 50 requests
+    duration: 50,       // It takes 50 seconds to completely refill an empty bucket
+    execEvenly: false,  // False = allow bursts! (True = force requests to space out)
+});
+
+// Strict bucket for unauthenticated routes (e.g., login/register)
+const guestLimiter = new RateLimiterMemory({
+    points: 10,
+    duration: 60, // 10 requests max per minute
+});
+
+export const tokenBucketLimiter = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const authHeader = req.headers.authorization;
+        
+        const key = authHeader 
+            ? authHeader.split(' ')[1].substring(0, 20) 
+            : (req.ip || 'unknown_ip');
+        
+        const limiter = authHeader ? authLimiter : guestLimiter;
+
+        await limiter.consume(key, 1);
+        next();
+    } catch (rateLimiterRes: any) {
+        // The bucket is empty!
+        res.status(429).json({
+            status: 'error',
+            message: 'You are making requests too quickly. Please take a breather for a few seconds.',
+            details: {
+                retryAfterSeconds: Math.round(rateLimiterRes.msBeforeNext / 1000) || 1
+            }
+        });
+    }
+};
+
+
+================================================================================
+FILE: server/src/middleware/__tests__/authMiddleware.test.ts
+================================================================================
+// src/middleware/__tests__/authMiddleware.test.ts
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { Request, Response, NextFunction } from 'express';
+import jwt from 'jsonwebtoken';
+import { requireAuth, requireAdmin, type AuthRequest } from '../authMiddleware.js';
+import { prisma } from '../../config/db.js';
+
+// Mock dependencies
+vi.mock('jsonwebtoken');
+vi.mock('../../config/db.js', () => ({
+    prisma: {
+        user: {
+            findUnique: vi.fn(),
+        },
+    },
+}));
+
+describe('Auth Middleware', () => {
+    const mockRequest = (headers: Record<string, string> = {}, user?: AuthRequest['user']) => {
+        return {
+            headers,
+            user,
+        } as unknown as AuthRequest;
+    };
+
+    const mockResponse = () => {
+        const res = {} as Response;
+        res.status = vi.fn().mockReturnValue(res);
+        res.json = vi.fn().mockReturnValue(res);
+        return res;
+    };
+
+    const next: NextFunction = vi.fn();
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    describe('requireAuth', () => {
+        it('should return 401 if no authorization header is present', async () => {
+            const req = mockRequest({});
+            const res = mockResponse();
+
+            await requireAuth(req as any, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(401);
+            expect(res.json).toHaveBeenCalledWith({
+                status: 'error',
+                message: 'Unauthorized: No token provided.',
+            });
+            expect(next).not.toHaveBeenCalled();
+        });
+
+        it('should return 401 if authorization header does not start with Bearer', async () => {
+            const req = mockRequest({ authorization: 'Basic 12345' });
+            const res = mockResponse();
+
+            await requireAuth(req as any, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(401);
+            expect(res.json).toHaveBeenCalledWith({
+                status: 'error',
+                message: 'Unauthorized: No token provided.',
+            });
+            expect(next).not.toHaveBeenCalled();
+        });
+
+        it('should return 401 if token verification fails', async () => {
+            const req = mockRequest({ authorization: 'Bearer invalid.token' });
+            const res = mockResponse();
+
+            vi.mocked(jwt.verify).mockImplementation(() => {
+                throw new Error('Invalid token');
+            });
+
+            await requireAuth(req as any, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(401);
+            expect(res.json).toHaveBeenCalledWith({
+                status: 'error',
+                message: 'Unauthorized: Invalid or expired token.',
+            });
+            expect(next).not.toHaveBeenCalled();
+        });
+
+        it('should return 401 if user is not found or activeHouseholdId is missing', async () => {
+            const req = mockRequest({ authorization: 'Bearer valid.token' });
+            const res = mockResponse();
+
+            vi.mocked(jwt.verify).mockReturnValue({ id: 'user-1', role: 'USER' } as any);
+            vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+
+            await requireAuth(req as any, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(401);
+            expect(res.json).toHaveBeenCalledWith({
+                status: 'error',
+                message: 'Unauthorized: Invalid user or household state.',
+            });
+            expect(next).not.toHaveBeenCalled();
+        });
+
+        it('should set req.user and call next() if token and user state are valid', async () => {
+            const req = mockRequest({ authorization: 'Bearer valid.token' });
+            const res = mockResponse();
+
+            vi.mocked(jwt.verify).mockReturnValue({ id: 'user-1', role: 'USER' } as any);
+            vi.mocked(prisma.user.findUnique).mockResolvedValue({
+                activeHouseholdId: 'house-123',
+                email: 'test@example.com',
+            } as any);
+
+            await requireAuth(req as any, res, next);
+
+            expect(req.user).toEqual({
+                id: 'user-1',
+                email: 'test@example.com',
+                role: 'USER',
+                activeHouseholdId: 'house-123',
+            });
+            expect(next).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('requireAdmin', () => {
+        it('should return 401 if req.user is undefined', () => {
+            const req = mockRequest({});
+            const res = mockResponse();
+
+            requireAdmin(req as any, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(401);
+            expect(res.json).toHaveBeenCalledWith({
+                status: 'error',
+                message: 'Unauthorized: Please log in.',
+            });
+            expect(next).not.toHaveBeenCalled();
+        });
+
+        it('should return 403 if req.user role is not ADMIN', () => {
+            const req = mockRequest({}, { id: 'user-1', role: 'USER', activeHouseholdId: '', email: 'user@email.com' });
+            const res = mockResponse();
+
+            requireAdmin(req as any, res, next);
+
+            expect(res.status).toHaveBeenCalledWith(403);
+            expect(res.json).toHaveBeenCalledWith({
+                status: 'error',
+                message: 'Forbidden: Admin access required.',
+            });
+            expect(next).not.toHaveBeenCalled();
+        });
+
+        it('should call next() if req.user role is ADMIN', () => {
+            const req = mockRequest({}, { id: 'user-1', role: 'ADMIN', activeHouseholdId: '', email: 'user@email.com' });
+            const res = mockResponse();
+
+            requireAdmin(req as any, res, next);
+
+            expect(next).toHaveBeenCalledTimes(1);
+        });
+    });
+});
+
+================================================================================
+FILE: server/src/routes/adminRoutes.ts
+================================================================================
+// server/src/routes/adminRoutes.ts
+import express from 'express';
+import { getAllUsers, getSystemStats, toggleUserRole, createCategory, createSubcategory, updateCategory, deleteCategory, updateSubcategory, deleteSubcategory, createIngredient, updateIngredient, deleteIngredient, getAllRecipes, deleteRecipe, updateRecipeAuthor, createTag, deleteTag, createUnit, deleteUnit, deleteComment, updateUser, deleteUser, getAllComments, createModifier, deleteModifier, createIngredientCategory, updateIngredientCategory, deleteIngredientCategory, getSubstitutions, createSubstitutionGroup, updateSubstitutionGroup, deleteSubstitutionGroup } from '../controllers/adminController.js';
+import { requireAuth, requireAdmin } from '../middleware/authMiddleware.js';
+
+const router = express.Router();
+
+// Apply the "Double Bouncer" to every route in this file
+router.use(requireAuth);
+router.use(requireAdmin);
+
+// Dashboard Stats
+router.get('/stats', getSystemStats);
+
+// User Management
+router.get('/users', getAllUsers);
+router.put('/users/:id', updateUser);
+router.delete('/users/:id', deleteUser);
+router.patch('/users/:id/role', toggleUserRole);
+
+// Recipe Management
+router.get('/recipes', getAllRecipes);
+router.delete('/recipes/:id', deleteRecipe);
+router.patch('/recipes/:id/author', updateRecipeAuthor);
+
+// Categories & Subcategories
+router.post('/categories', createCategory);
+router.put('/categories/:id', updateCategory);
+router.delete('/categories/:id', deleteCategory);
+
+router.post('/categories/:categoryId/subcategories', createSubcategory);
+router.put('/subcategories/:id', updateSubcategory);
+router.delete('/subcategories/:id', deleteSubcategory);
+
+// Ingredient Categories
+router.post('/ingredient-categories', createIngredientCategory);
+router.put('/ingredient-categories/:id', updateIngredientCategory);
+router.delete('/ingredient-categories/:id', deleteIngredientCategory);
+
+// Ingredients
+router.post('/ingredients', createIngredient);
+router.put('/ingredients/:id', updateIngredient);
+router.delete('/ingredients/:id', deleteIngredient);
+
+// Substitutions
+router.get('/substitutions', getSubstitutions);
+router.post('/substitutions', createSubstitutionGroup);
+router.put('/substitutions/:id', updateSubstitutionGroup);
+router.delete('/substitutions/:id', deleteSubstitutionGroup);
+
+// Tag Management
+router.post('/tags', createTag);
+router.delete('/tags/:id', deleteTag);
+
+// Unit Management
+router.post('/units', createUnit);
+router.delete('/units/:id', deleteUnit);
+
+// Modifier Management
+router.post('/modifiers', createModifier);
+router.delete('/modifiers/:id', deleteModifier);
+
+// Delete Comment
+router.get('/comments', getAllComments);
+router.delete('/comments/:id', deleteComment);
+
+export default router;
+
+
+================================================================================
+FILE: server/src/routes/authRoutes.ts
+================================================================================
+import express from 'express';
+import { register, login, getMe, updateProfile, refreshSession, logout, changePassword } from '../controllers/authController.js';
+import { requireAuth } from '../middleware/authMiddleware.js';
+
+const router = express.Router();
+
+router.post('/register', register);
+router.post('/login', login);
+router.post('/refresh', refreshSession);
+router.post('/logout', logout);
+
+router.patch('/profile', requireAuth, updateProfile);
+router.patch('/password', requireAuth, changePassword);
+router.get('/me', requireAuth, getMe);
+
+export default router;
+
+
+================================================================================
+FILE: server/src/routes/discoveryRoutes.ts
+================================================================================
+import express from 'express';
+import { getDiscoveryBootstrap } from '../controllers/discoveryController.js';
+
+const router = express.Router();
+
+router.get('/bootstrap', getDiscoveryBootstrap);
+
+export default router;
+
+
+================================================================================
+FILE: server/src/routes/householdRoutes.ts
+================================================================================
+import express from 'express';
+import { requireAuth } from '../middleware/authMiddleware.js';
+import { getHousehold, inviteMember, joinHousehold, updateName,leaveHousehold, removeMember, getMyInvites, rejectInvite, revokeInvite, getStaples, toggleStaple, toggleMemberRole } from '../controllers/householdController.js';
+const router = express.Router();
+
+router.use(requireAuth);
+
+// Core
+router.get('/', getHousehold);
+router.patch('/name', updateName);
+router.post('/leave', leaveHousehold);
+router.post('/toggle-role', toggleMemberRole);
+router.post('/remove-member', removeMember);
+
+// Invites
+router.post('/invite', inviteMember);
+router.post('/join', joinHousehold);
+router.get('/invites/me', getMyInvites);
+router.post('/invites/reject', rejectInvite);
+router.post('/invites/revoke', revokeInvite);
+
+// Staples
+router.get('/staples', getStaples);
+router.post('/staples/toggle', toggleStaple);
+
+export default router;
+
+
+================================================================================
+FILE: server/src/routes/pantryRoutes.ts
+================================================================================
+// server/src/routes/pantryRoutes.ts
+import express from 'express';
+import { requireAuth } from '../middleware/authMiddleware.js';
+import { getPantry, savePantry, bulkAddToPantry, bulkRemoveFromPantry } from '../controllers/pantryController.js';
+
+const router = express.Router();
+
+router.use(requireAuth);
+
+router.get('/', getPantry);
+router.post('/', savePantry);
+router.post('/bulk', bulkAddToPantry);
+router.delete('/bulk-remove', bulkRemoveFromPantry);
+
+export default router;
+
+
+================================================================================
+FILE: server/src/routes/recipeRoutes.ts
+================================================================================
+import express from 'express';
+import { requireAuth, requireAdmin, requireTrusted } from '../middleware/authMiddleware.js';
+import { getMatches, getFavorites, handleToggleFavorite, createRecipe, updateRecipe, getRecipeDetail, getCategories, getTags, getTaxonomy, deleteRecipe, createComment, getAuthoredRecipes, deleteUserComment, createIngredient} from '../controllers/recipeController.js';
+
+const router = express.Router();
+
+// STATIC PUBLIC ROUTES (No middleware needed)
+router.get('/taxonomy', getTaxonomy);
+router.get('/categories', getCategories);
+router.get('/tags', getTags);
+router.get('/matches', getMatches);
+
+// PROTECTED ROUTES (Requires Login)
+router.get('/favorites', requireAuth, getFavorites);
+router.get('/authored', requireAuth, getAuthoredRecipes);
+
+// PARAMETERIZED ROUTES
+router.get('/:slug', getRecipeDetail);
+
+// ACTION ROUTES
+router.post('/', requireAuth, createRecipe);
+router.post('/ingredients', requireAuth, requireTrusted, createIngredient);
+router.post('/:slug/favorite', requireAuth, handleToggleFavorite);
+router.post('/:id/comments', requireAuth, createComment);
+router.delete('/comments/:commentId', requireAuth, deleteUserComment);
+router.put('/:id', requireAuth, updateRecipe);
+router.delete('/:id', requireAuth, deleteRecipe);
+
+export default router;
+
+
+================================================================================
+FILE: server/src/routes/uploadRoutes.ts
+================================================================================
+// server/src/routes/uploadRoutes.ts
+import express from 'express';
+import { deleteImage, uploadImage } from '../controllers/uploadController.js';
+import { requireAuth } from '../middleware/authMiddleware.js';
+import { handleUpload } from '../middleware/handleUpload.js';
+
+const router = express.Router();
+
+router.post('/', requireAuth, handleUpload, uploadImage);
+router.delete('/', requireAuth, deleteImage);
+
+export default router;
+
+
+================================================================================
+FILE: server/src/scripts/auditUploads.ts
+================================================================================
+// server/src/scripts/auditUploads.ts
+import { prisma } from '../config/db.js';
+import fs from 'fs/promises';
+import path from 'path';
+
+// Resolve uploads directory safely regardless of execution current working directory
+const getUploadsDir = () => {
+    const primaryPath = path.join(process.cwd(), 'public', 'uploads');
+    const serverPath = path.join(process.cwd(), 'server', 'public', 'uploads');
+    
+    return fs.stat(primaryPath).then(() => primaryPath).catch(() => serverPath);
+};
+
+// Recursive function to get all files in a directory
+async function getAllFiles(dirPath: string, arrayOfFiles: string[] = []): Promise<string[]> {
+    let files;
+    try {
+        files = await fs.readdir(dirPath, { withFileTypes: true });
+    } catch (err) {
+        return arrayOfFiles;
+    }
+
+    for (const file of files) {
+        const fullPath = path.join(dirPath, file.name);
+        if (file.isDirectory()) {
+            await getAllFiles(fullPath, arrayOfFiles);
+        } else {
+            arrayOfFiles.push(fullPath);
+        }
+    }
+
+    return arrayOfFiles;
+}
+
+async function auditUploads() {
+    try {
+        console.log("🔍 Starting upload directory audit...");
+
+        const uploadsDir = await getUploadsDir();
+        console.log(`📁 Target uploads directory: ${uploadsDir}`);
+
+        // 1. Get all file paths from disk
+        const localFiles = await getAllFiles(uploadsDir);
+        
+        const fileMap = new Map<string, string>(); // Web URL -> Absolute Path
+        localFiles.forEach(absolutePath => {
+            const uploadsIndex = absolutePath.indexOf('uploads');
+            if (uploadsIndex !== -1) {
+                const dbFormatUrl = '/' + absolutePath.substring(uploadsIndex).replace(/\\/g, '/');
+                fileMap.set(dbFormatUrl, absolutePath);
+            }
+        });
+
+        console.log(`📊 Found ${fileMap.size} files on disk.`);
+
+        // 2. Fetch all image URLs from the database using your shared prisma instance
+        console.log("📦 Fetching image references from database...");
+        const [recipes, recipeImages] = await Promise.all([
+            prisma.recipe.findMany({ select: { imageUrl: true } }),
+            prisma.recipeImage.findMany({ select: { url: true } })
+        ]);
+
+        const dbImageUrls = new Set<string>();
+        recipes.forEach(r => {
+            if (r.imageUrl) dbImageUrls.add(r.imageUrl);
+        });
+        recipeImages.forEach(img => {
+            if (img.url) dbImageUrls.add(img.url);
+        });
+
+        console.log(`🗄️ Found ${dbImageUrls.size} unique image references active in the database.`);
+
+        // 3. Compare disk files against database entries
+        let matchedCount = 0;
+        const orphanedFiles: string[] = [];
+
+        fileMap.forEach((absolutePath, webUrl) => {
+            if (dbImageUrls.has(webUrl)) {
+                matchedCount++;
+            } else {
+                orphanedFiles.push(absolutePath);
+            }
+        });
+
+        console.log("\n================ REPORT ================");
+        console.log(`✅ Actively Used Files : ${matchedCount}`);
+        console.log(`❌ Orphaned Files      : ${orphanedFiles.length}`);
+        console.log("========================================\n");
+
+        if (orphanedFiles.length > 0) {
+            console.log("Orphaned files found:");
+            orphanedFiles.forEach(file => console.log(`  - ${file}`));
+
+            // Check if --delete flag was passed
+            const shouldDelete = process.argv.includes('--delete');
+            if (shouldDelete) {
+                console.log("\n🗑️ Deleting orphaned files as requested (--delete flag detected)...");
+                for (const filePath of orphanedFiles) {
+                    try {
+                        await fs.unlink(filePath);
+                        console.log(`   Deleted: ${filePath}`);
+                    } catch (err) {
+                        console.error(`   Failed to delete ${filePath}:`, err);
+                    }
+                }
+                console.log("✨ Cleanup complete!");
+            } else {
+                console.log("\n💡 Tip: Run this script with the `--delete` flag to automatically remove these orphaned files:");
+                console.log("   npm run audit:uploads -- --delete");
+            }
+        } else {
+            console.log("✨ All files on disk are actively referenced in the database! No orphans found.");
+        }
+
+    } catch (error) {
+        console.error("❌ Error running upload audit:", error);
+    } finally {
+        await prisma.$disconnect();
+    }
+}
+
+auditUploads();
+
+
+================================================================================
+FILE: server/src/services/authService.ts
+================================================================================
+// server/src/services/authService.ts
+import { prisma } from '../config/db.js';
+import bcrypt from 'bcrypt';
+
+const SALT_ROUNDS = 10;
+
+export const registerUser = async (data: any) => {
+    const existingUser = await prisma.user.findUnique({
+        where: { email: data.email }
+    });
+
+    if (existingUser) {
+        throw new Error('Email is already in use.');
+    }
+
+    const hashedPassword = await bcrypt.hash(data.password, SALT_ROUNDS);
+
+    const result = await prisma.$transaction(async (tx) => {
+        const role = (await tx.user.count()) === 0 ? 'ROOT' : 'USER';
+
+        const user = await tx.user.create({
+            data: {
+                email: data.email.toLowerCase(),
+                password: hashedPassword,
+                firstName: data.firstName, 
+                lastName: data.lastName, 
+                alias: data.alias,
+                role: role, // 'ROOT' if first user, else 'USER'
+            }
+        });
+
+        // Create their default Personal Household
+        const householdName = data.firstName ? `${data.firstName}'s Household` : 'Personal Household';
+        const household = await tx.household.create({
+            data: {
+                name: householdName,
+            }
+        });
+
+        // Link the User to the Household as the OWNER
+        await tx.householdMember.create({
+            data: {
+                userId: user.id,
+                householdId: household.id,
+                role: 'OWNER',
+            }
+        });
+
+        // Update the user's activeHouseholdId to this newly created household
+        const finalizedUser = await tx.user.update({
+            where: { id: user.id },
+            data: { activeHouseholdId: household.id }
+        });
+
+        return finalizedUser;
+    });
+
+    // Strip the password before returning
+    const { password, ...userWithoutPassword } = result;
+    return userWithoutPassword;
+};
+
+export const validateLogin = async (data: any) => {
+    // Find the user
+    const user = await prisma.user.findUnique({
+        where: { email: data.email.toLowerCase() }
+    });
+
+    if (!user) {
+        throw new Error('Invalid email or password.');
+    }
+
+    // Compare the plain-text password with the stored hash
+    const isValid = await bcrypt.compare(data.password, user.password);
+
+    if (!isValid) {
+        throw new Error('Invalid email or password.');
+    }
+
+    // Update lastActiveAt on login
+    const updatedUser = await prisma.user.update({
+        where: { id: user.id },
+        data: { lastActiveAt: new Date() }
+    });
+
+    // Strip the password before returning
+    const { password, ...userWithoutPassword } = user;
+    return userWithoutPassword;
+};
+
+export const updatePassword = async (userId: string, currentPass: string, newPass: string) => {
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new Error("User not found");
+
+    const isValid = await bcrypt.compare(currentPass, user.password);
+    if (!isValid) throw new Error("Incorrect current password");
+
+    const newHashedPassword = await bcrypt.hash(newPass, SALT_ROUNDS);
+
+    await prisma.user.update({
+        where: { id: userId },
+        data: { password: newHashedPassword }
+    });
+    
+    return true;
+};
+
+
+================================================================================
+FILE: server/src/services/householdService.ts
+================================================================================
+import { prisma } from '../config/db.js';
+import crypto from 'crypto';
+
+// --- Safe Removal & Ownership Transfer ---
+const safelyRemoveUserFromHousehold = async (tx: any, userId: string, householdId: string) => {
+    const memberRecord = await tx.householdMember.findUnique({
+        where: { userId_householdId: { userId, householdId } }
+    });
+
+    if (!memberRecord) return;
+
+    if (memberRecord.role === 'OWNER') {
+        const nextMember = await tx.householdMember.findFirst({
+            where: { householdId, userId: { not: userId } },
+            orderBy: { joinedAt: 'asc' } // [FIX] Changed from createdAt to joinedAt
+        });
+
+        if (nextMember) {
+            await tx.householdMember.update({
+                where: { userId_householdId: { userId: nextMember.userId, householdId } },
+                data: { role: 'OWNER' }
+            });
+        } else {
+            await tx.household.delete({ where: { id: householdId } });
+            return; 
+        }
+    }
+    
+    await tx.householdMember.delete({
+        where: { userId_householdId: { userId, householdId } }
+    });
+};
+
+// --- Migrate User Content to New Household ---
+const migrateUserContent = async (tx: any, userId: string, newHouseholdId: string) => {
+    // Move all recipes authored by this user
+    await tx.recipe.updateMany({
+        where: { authorId: userId },
+        data: { householdId: newHouseholdId }
+    });
+
+    // Move all of their favorites to the new household scope
+    await tx.favorite.updateMany({
+        where: { userId: userId },
+        data: { householdId: newHouseholdId }
+    });
+};
+
+const assignFallbackHousehold = async (tx: any, user: any) => {
+    const newHousehold = await tx.household.create({
+        data: { name: `${user.firstName || 'Personal'} Household` }
+    });
+    await tx.householdMember.create({
+        data: { userId: user.id, householdId: newHousehold.id, role: 'OWNER' }
+    });
+    await tx.user.update({
+        where: { id: user.id },
+        data: { activeHouseholdId: newHousehold.id }
+    });
+    return newHousehold;
+};
+
+export const getHouseholdDetails = async (householdId: string) => {
+    return await prisma.household.findUnique({
+        where: { id: householdId },
+        include: {
+            members: {
+                include: { user: { select: { id: true, firstName: true, lastName: true, alias: true, email: true } } }
+            },
+            invites: { where: { status: 'PENDING' } }
+        }
+    });
+};
+
+export const toggleMemberRole = async (ownerId: string, householdId: string, targetUserId: string) => {
+    return await prisma.$transaction(async (tx) => {
+        // Verify the requester is the OWNER of this household
+        const owner = await tx.householdMember.findUnique({
+            where: { userId_householdId: { userId: ownerId, householdId } }
+        });
+
+        if (!owner || owner.role !== 'OWNER') {
+            throw new Error("Unauthorized. Only the owner can change roles.");
+        }
+
+        // Find the target user's membership record
+        const targetMember = await tx.householdMember.findUnique({
+            where: { userId_householdId: { userId: targetUserId, householdId } }
+        });
+
+        if (!targetMember) throw new Error("Target user is not in this household");
+        if (targetMember.role === 'OWNER') throw new Error("Cannot change the role of the household owner.");
+
+        // Toggle their role strictly on the HouseholdMember record
+        await tx.householdMember.update({
+            where: { userId_householdId: { userId: targetUserId, householdId } },
+            data: { role: targetMember.role === 'MEMBER' ? 'ADMIN' : 'MEMBER' }
+        });
+
+        return true;
+    });
+};
+
+export const createInvite = async (householdId: string, email: string) => {
+    if (!email) throw new Error("An email address is required to send an invitation.");
+
+    const existingUser = await prisma.user.findUnique({ where: { email } });
+    if (existingUser) {
+        const isMember = await prisma.householdMember.findUnique({
+            where: { userId_householdId: { userId: existingUser.id, householdId } }
+        });
+        if (isMember) throw new Error("User is already in this household.");
+    }
+
+    // Deduplication check
+    const existingInvite = await prisma.householdInvite.findFirst({
+        where: { householdId, email, status: 'PENDING', expiresAt: { gt: new Date() } }
+    });
+    if (existingInvite) return existingInvite; 
+
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = new Date();
+    expiresAt.setDate(expiresAt.getDate() + 7);
+
+    // Save with the mandatory email
+    const invite = await prisma.householdInvite.create({
+        data: { householdId, email, token, expiresAt, status: 'PENDING' }
+    });
+
+    return invite;
+};
+
+export const acceptInvite = async (userId: string, token: string) => {
+    return await prisma.$transaction(async (tx) => {
+        const invite = await tx.householdInvite.findUnique({ where: { token } });
+        
+        if (!invite) throw new Error("Invalid invitation token.");
+        if (invite.status !== 'PENDING') throw new Error("Invitation has already been used or revoked.");
+        if (invite.expiresAt < new Date()) throw new Error("Invitation has expired.");
+
+        const user = await tx.user.findUnique({ where: { id: userId } });
+        if (!user) throw new Error("User not found.");
+
+        // Verify the logged-in user matches the invited email
+        if (user.email.toLowerCase() !== invite.email.toLowerCase()) {
+            throw new Error(`This invitation was sent to ${invite.email}. Please log in with that account.`);
+        }
+
+        if (user.activeHouseholdId) {
+            await safelyRemoveUserFromHousehold(tx, userId, user.activeHouseholdId);
+        }
+
+        await tx.householdMember.create({
+            data: { userId, householdId: invite.householdId, role: 'MEMBER' }
+        });
+
+        await tx.householdInvite.update({
+            where: { id: invite.id },
+            data: { status: 'ACCEPTED' }
+        });
+
+        await tx.user.update({
+            where: { id: userId },
+            data: { activeHouseholdId: invite.householdId }
+        });
+
+        await migrateUserContent(tx, userId, invite.householdId);
+
+        return { householdId: invite.householdId };
+    });
+};
+
+export const revokeInvite = async (adminId: string, householdId: string, inviteId: string) => {
+    const admin = await prisma.householdMember.findUnique({
+        where: { userId_householdId: { userId: adminId, householdId } }
+    });
+
+    if (!admin || (admin.role !== 'OWNER' && admin.role !== 'ADMIN')) {
+        throw new Error("Only Admins and Owners can revoke invites.");
+    }
+
+    return await prisma.householdInvite.delete({
+        where: { id: inviteId }
+    });
+};
+
+export const updateHouseholdName = async (householdId: string, userId: string, newName: string) => {
+    const member = await prisma.householdMember.findUnique({
+        where: { userId_householdId: { userId, householdId } }
+    });
+
+    if (!member || (member.role !== 'OWNER' && member.role !== 'ADMIN')) {
+        throw new Error("Only an Owner or Admin can change the household name.");
+    }
+
+    return await prisma.household.update({
+        where: { id: householdId },
+        data: { name: newName }
+    });
+};
+
+export const leaveHousehold = async (userId: string, householdId: string) => {
+    return await prisma.$transaction(async (tx) => {
+        const user = await tx.user.findUnique({ where: { id: userId } });
+        if (!user) throw new Error("User not found");
+
+        const memberCount = await tx.householdMember.count({ where: { householdId } });
+        if (memberCount <= 1) {
+            throw new Error("You cannot leave a household if you are the only member. (Invite someone else, or join a new household).");
+        }
+
+        await safelyRemoveUserFromHousehold(tx, userId, householdId);
+        const fallback = await assignFallbackHousehold(tx, user);
+
+        await migrateUserContent(tx, userId, fallback.id);
+        
+        return { newHouseholdId: fallback.id };
+    });
+};
+
+export const removeMember = async (adminId: string, householdId: string, targetUserId: string) => {
+    return await prisma.$transaction(async (tx) => {
+        const admin = await tx.householdMember.findUnique({
+            where: { userId_householdId: { userId: adminId, householdId } }
+        });
+
+        if (!admin || (admin.role !== 'OWNER' && admin.role !== 'ADMIN')) {
+            throw new Error("Unauthorized.");
+        }
+
+        const targetUser = await tx.user.findUnique({ where: { id: targetUserId } });
+        if (!targetUser) throw new Error("Target user not found");
+
+        await safelyRemoveUserFromHousehold(tx, targetUserId, householdId);
+        const fallback = await assignFallbackHousehold(tx, targetUser);
+
+        await migrateUserContent(tx, targetUserId, fallback.id);
+
+        return true;
+    });
+};
+
+export const getUserInboundInvites = async (email: string) => {
+    return await prisma.householdInvite.findMany({
+        where: { email, status: 'PENDING', expiresAt: { gt: new Date() } },
+        include: { household: { select: { name: true } } }
+    });
+};
+
+export const rejectInvite = async (inviteId: string, email: string) => {
+    const invite = await prisma.householdInvite.findUnique({ where: { id: inviteId } });
+    if (!invite || invite.email !== email) throw new Error("Unauthorized");
+
+    return await prisma.householdInvite.update({
+        where: { id: inviteId },
+        data: { status: 'REJECTED' }
+    });
+};
+
+export const getHouseholdStaples = async (householdId: string) => {
+    // Return a flat array of string IDs
+    const staples = await prisma.householdStaple.findMany({
+        where: { householdId },
+        select: { ingredientId: true }
+    });
+    return staples.map(s => s.ingredientId);
+};
+
+export const toggleHouseholdStaple = async (householdId: string, ingredientId: string) => {
+    // Check if the staple already exists
+    const existing = await prisma.householdStaple.findUnique({
+        where: {
+            householdId_ingredientId: { householdId, ingredientId }
+        }
+    });
+
+    if (existing) {
+        await prisma.householdStaple.delete({
+            where: { id: existing.id }
+        });
+        return { added: false };
+    } else {
+        await prisma.householdStaple.create({
+            data: { householdId, ingredientId }
+        });
+        return { added: true };
+    }
+};
+
+
+================================================================================
+FILE: server/src/services/pantryService.ts
+================================================================================
+// server/src/services/pantryService.ts
+import { prisma } from '../config/db.js';
+
+export const fetchHouseholdPantry = async (householdId: string) => {
+    // Just fetch and return the pantry items
+    const pantryItems = await prisma.pantryItem.findMany({
+        where: { householdId },
+        include: {
+            ingredient: true,
+            unit: true,
+            addedBy: { select: { alias: true, firstName: true } }
+        },
+        orderBy: { createdAt: 'desc' }
+    });
+
+    return pantryItems;
+};
+
+export const updateHouseholdPantry = async (householdId: string, items: any[], userId: string) => {
+    return await prisma.$transaction(async (tx) => {
+        await tx.pantryItem.deleteMany({
+            where: { householdId }
+        });
+
+        if (items.length === 0) return true;
+
+        await tx.pantryItem.createMany({
+            data: items.map(item => ({
+                householdId,
+                ingredientId: item.ingredientId,
+                addedById: userId,
+                quantity: item.quantity ? parseFloat(item.quantity) : null,
+                unitId: item.unitId || null,
+                expiresAt: item.expiresAt ? new Date(item.expiresAt) : null
+            })),
+            skipDuplicates: true
+        });
+
+        return true;
+    });
+};
+
+export const appendToHouseholdPantry = async (householdId: string, items: any[], userId: string) => {
+    if (items.length === 0) return true;
+
+    await prisma.pantryItem.createMany({
+        data: items.map(item => ({
+            householdId,
+            ingredientId: item.ingredientId,
+            addedById: userId,
+            quantity: item.quantity ? parseFloat(item.quantity) : null,
+            unitId: item.unitId || null,
+            expiresAt: item.expiresAt ? new Date(item.expiresAt) : null
+        })),
+        skipDuplicates: true
+    });
+
+    return true;
+};
+
+export const removeMultipleFromHouseholdPantry = async (householdId: string, ingredientIds: string[]) => {
+    await prisma.pantryItem.deleteMany({
+        where: {
+            householdId: householdId,
+            ingredientId: { in: ingredientIds }
+        }
+    });
+};
+
+
+================================================================================
+FILE: server/src/services/recipeService.ts
+================================================================================
+import { prisma } from '../config/db.js';
+import { mapRecipeToDto, generateUniqueSlug } from '../utils/helperFunctions.js';
+
+const userProfileSelect = {
+    select: { id: true, email: true, firstName: true, lastName: true, alias: true }
+};
+
+const recipeIncludes = (userId: string) => ({
+  author: userProfileSelect,
+  category: true,
+  subcategory: true,
+  tags: true,
+  images: { orderBy: { order: 'asc' as const } },
+  favorites: { where: { userId } },
+  ingredients: {
+    orderBy: { order: 'asc' as const },
+    include: { ingredient: true, unit: true, modifier: true }
+  },
+  comments: {
+    include: { user: userProfileSelect },
+    orderBy: { createdAt: 'desc' as const }
+  }
+});
+
+const fallbackIncludes = {
+    author: userProfileSelect,
+    category: true,
+    subcategory: true,
+    tags: true,
+    images: { orderBy: { order: 'asc' as const } },
+    ingredients: {
+        orderBy: { order: 'asc' as const },
+        include: { ingredient: true, unit: true, modifier: true }
+    },
+    comments: {
+        include: { user: userProfileSelect },
+        orderBy: { createdAt: 'desc' as const }
+    }
+};
+
+const getUserHouseholdContext = async (activeHouseholdId?: string) => {
+    if (!activeHouseholdId) {
+        return { pantryIds: new Set<string>(), pantrySubGroups: new Set<string>(), householdStapleIds: new Set<string>() };
+    }
+
+    const [pantryEntries, stapleEntries] = await Promise.all([
+        prisma.pantryItem.findMany({ 
+            where: { householdId: activeHouseholdId },
+            include: { ingredient: { select: { subGroupId: true } } }
+        }),
+        prisma.householdStaple.findMany({ 
+            where: { householdId: activeHouseholdId } 
+        })
+    ]);
+
+    const pantryIds = new Set<string>(pantryEntries.map(p => p.ingredientId));
+    // Extract non-null subGroupIds
+    const pantrySubGroups = new Set<string>(pantryEntries.map(p => p.ingredient.subGroupId).filter((id): id is string => id !== null));
+    const householdStapleIds = new Set<string>(stapleEntries.map(s => s.ingredientId));
+
+    return { pantryIds, pantrySubGroups, householdStapleIds };
+};
+
+export const createRecipe = async (userId: string, activeHouseholdId: string, data: any) => {
+    return await prisma.$transaction(async (tx) => {
+        const categoryExists = await tx.category.findUnique({ where: { id: data.categoryId } });
+        if (!categoryExists) throw new Error(`Category not found.`);
+    
+        const mainImageUrl = data.imageUrl || (data.images?.find((img: any) => img.isMain)?.url) || data.images?.[0]?.url || null;
+
+        return await tx.recipe.create({
+          data: {
+            name: data.name,
+            slug: generateUniqueSlug(data.name),
+            imageUrl: mainImageUrl,
+            summary: data.summary || null,
+            instructions: data.instructions,
+            notes: data.notes || null,
+            prepTime: Number(data.prepTime) || 0,
+            cookTime: Number(data.cookTime) || 0,
+            totalTime: (Number(data.prepTime) || 0) + (Number(data.cookTime) || 0),
+            servings: Number(data.servings) || 1,
+            method: data.method || null,
+            nutrition: data.nutrition || {},
+            sourceName: data.sourceName || null,
+            sourceUrl: data.sourceUrl || null,
+            visibility: data.visibility || 'PRIVATE',
+            household: activeHouseholdId ? { connect: { id: activeHouseholdId } } : undefined,
+            author: { connect: { id: userId } },
+            category: { connect: { id: data.categoryId } },
+            ...(data.subcategoryId && { subcategory: { connect: { id: data.subcategoryId } } }),
+            tags: { connect: data.tagIds?.map((id: string) => ({ id })) || [] },
+            images: {
+              create: (data.images || []).map((img: any, index: number) => ({
+                url: img.url,
+                isMain: img.isMain ?? (img.url === mainImageUrl || (index === 0 && !mainImageUrl)),
+                order: img.order ?? index
+              }))
+            },
+            ingredients: {
+              create: data.ingredients.map((ing: any, index: number) => ({
+                amount: typeof ing.amount === 'string' ? parseFloat(ing.amount) : ing.amount,
+                order: index,
+                sectionName: ing.sectionName,
+                isOptional: !!ing.isOptional,
+                ingredient: { connect: { id: ing.ingredientId } },
+                unit: { connect: { id: ing.unitId } },
+                ...(ing.modifierId ? { modifier: { connect: { id: ing.modifierId } } } : {})
+              }))
+            }
+          }
+        });
+      });
+};
+
+export const updateRecipe = async (recipeId: string, userId: string, data: any, userRole: string) => {
+    return await prisma.$transaction(async (tx) => {
+        const existingRecipe = await tx.recipe.findUnique({ where: { id: recipeId } });
+        if (!existingRecipe || (existingRecipe.authorId !== userId && !['ADMIN', 'ROOT'].includes(userRole))) {
+          throw new Error("Unauthorized or Recipe not found.");
+        }
+    
+        await tx.recipeIngredient.deleteMany({ where: { recipeId } });
+        if (tx.recipeImage?.deleteMany) {
+            await tx.recipeImage.deleteMany({ where: { recipeId } });
+        }
+    
+        const mainImageUrl = data.imageUrl || (data.images?.find((img: any) => img.isMain)?.url) || data.images?.[0]?.url || null;
+
+        return await tx.recipe.update({
+          where: { id: recipeId },
+          data: {
+            name: data.name,
+            imageUrl: mainImageUrl,
+            summary: data.summary || null,
+            instructions: data.instructions,
+            notes: data.notes || null,
+            prepTime: Number(data.prepTime) || 0,
+            cookTime: Number(data.cookTime) || 0,
+            totalTime: (Number(data.prepTime) || 0) + (Number(data.cookTime) || 0),
+            servings: Number(data.servings) || 1,
+            method: data.method || null,
+            nutrition: data.nutrition || {},
+            sourceName: data.sourceName || null,
+            sourceUrl: data.sourceUrl || null,
+            visibility: data.visibility || existingRecipe.visibility,
+            category: { connect: { id: data.categoryId } },
+            subcategory: data.subcategoryId ? { connect: { id: data.subcategoryId } } : { disconnect: true },
+            tags: { set: data.tagIds?.map((id: string) => ({ id })) || [] },
+            images: {
+              create: (data.images || []).map((img: any, index: number) => ({
+                url: img.url,
+                isMain: img.isMain ?? (img.url === mainImageUrl || (index === 0 && !mainImageUrl)),
+                order: img.order ?? index
+              }))
+            },
+            ingredients: {
+              create: data.ingredients.map((ing: any, index: number) => ({
+                amount: Number(ing.amount),
+                order: index,
+                sectionName: ing.sectionName,
+                isOptional: !!ing.isOptional,
+                ingredient: { connect: { id: ing.ingredientId } },
+                unit: { connect: { id: ing.unitId } },
+                ...(ing.modifierId ? { modifier: { connect: { id: ing.modifierId } } } : {})
+              }))
+            }
+          }
+        });
+      });
+};
+
+export const deleteRecipe = async (recipeId: string, userId: string, userRole: string) => {
+    const recipe = await prisma.recipe.findUnique({ where: { id: recipeId }, select: { authorId: true } });
+    if (!recipe || (recipe.authorId !== userId && !['ADMIN', 'ROOT'].includes(userRole))) throw new Error("Unauthorized");
+    return await prisma.recipe.delete({ where: { id: recipeId } });
+};
+
+export const getMatches = async (
+  userId?: string,
+  activeHouseholdId?: string, 
+  filters?: { 
+    categoryId?: string; subcategoryId?: string; search?: string; tags?: string;
+    includeIngredients?: string; excludeIngredients?: string; 
+    favoritesOnly?: string; matchOnly?: string; showStaples?: string; allowSubstitutions?: string;
+    scope?: 'all' | 'household' | 'mine';
+    sort?: string;
+    minRating?: string;
+    maxTime?: string;
+  },
+  pagination?: { page: number, limit: number }
+) => {
+  const tagIds = filters?.tags ? filters.tags.split(',') : [];
+  const includeIngIds = filters?.includeIngredients ? filters.includeIngredients.split(',') : [];
+  const excludeIngIds = filters?.excludeIngredients ? filters.excludeIngredients.split(',') : [];
+  
+  const skip = pagination ? (pagination.page - 1) * pagination.limit : 0;
+  const take = pagination?.limit || 12;
+
+  const whereClause: any = { AND: [] };
+
+  if (userId) {
+      if (filters?.scope === 'mine') {
+          whereClause.AND.push({ authorId: userId });
+      } else if (filters?.scope === 'household' && activeHouseholdId) {
+          whereClause.AND.push({
+              householdId: activeHouseholdId,
+              visibility: { in: ['HOUSEHOLD', 'PUBLIC'] }
+          });
+      } else {
+          whereClause.AND.push({
+              OR: [
+                  { visibility: 'PUBLIC' },
+                  { visibility: 'HOUSEHOLD', householdId: activeHouseholdId },
+                  { authorId: userId }
+              ]
+          });
+      }
+  } else {
+      whereClause.AND.push({ visibility: 'PUBLIC' });
+  }
+
+  if (filters?.categoryId) whereClause.AND.push({ categoryId: filters.categoryId });
+  if (filters?.subcategoryId) whereClause.AND.push({ subcategoryId: filters.subcategoryId });
+  if (filters?.search) whereClause.AND.push({ name: { contains: filters.search, mode: 'insensitive' } });
+  if (filters?.favoritesOnly === 'true') whereClause.AND.push({ favorites: { some: { userId } } });
+
+  if (tagIds.length > 0) tagIds.forEach(tagId => whereClause.AND.push({ tags: { some: { id: tagId } } }));
+  if (includeIngIds.length > 0) includeIngIds.forEach(ingId => whereClause.AND.push({ ingredients: { some: { ingredientId: ingId } } }));
+  if (excludeIngIds.length > 0) whereClause.AND.push({ NOT: { ingredients: { some: { ingredientId: { in: excludeIngIds } } } } });
+
+  const finalWhere = whereClause.AND.length > 0 ? whereClause : {};
+
+  const [allRecipes, context] = await Promise.all([
+    prisma.recipe.findMany({
+        where: finalWhere,
+        include: userId ? recipeIncludes(userId) : fallbackIncludes,
+    }),
+    getUserHouseholdContext(activeHouseholdId)
+  ]);
+
+  const showStaplesBool = filters?.showStaples === 'true';
+  const allowSubsBool = filters?.allowSubstitutions !== 'false';
+
+  let mappedRecipes = allRecipes.map((recipe: any) =>
+    mapRecipeToDto(recipe, context.pantryIds, context.pantrySubGroups, context.householdStapleIds, showStaplesBool, allowSubsBool)
+  );
+
+  // --- IN-MEMORY FILTERS ---
+  if (filters?.matchOnly === 'true') {
+      mappedRecipes = mappedRecipes.filter((r: any) => r.matchPercentage === 100);
+  }
+
+  if (filters?.minRating) {
+      const min = parseFloat(filters.minRating);
+      mappedRecipes = mappedRecipes.filter((r: any) => r.avgRating >= min);
+  }
+
+  if (filters?.maxTime) {
+      const max = parseInt(filters.maxTime);
+      if (!isNaN(max)) {
+          // If total time is 0/null, assume it's unlisted and exclude it if user specifically wants under X minutes. 
+          mappedRecipes = mappedRecipes.filter((r: any) => r.totalTime > 0 && r.totalTime <= max);
+      }
+  }
+
+  // --- SORTING ---
+  mappedRecipes.sort((a: any, b: any) => {
+      // 1. Best Match (Prioritize what they can cook)
+      if (filters?.sort === 'match' && userId) {
+          if (b.matchPercentage !== a.matchPercentage) return b.matchPercentage - a.matchPercentage;
+          // Fallback to alphabetical if match % is tied
+          return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      }
+
+      // 2. Rating Sorts
+      if (filters?.sort === 'rating_desc') {
+          if (b.avgRating !== a.avgRating) return b.avgRating - a.avgRating;
+          // Fallback to match percentage if ratings are tied
+          return userId ? (b.matchPercentage - a.matchPercentage) : a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      }
+      if (filters?.sort === 'rating_asc') {
+          if (b.avgRating !== a.avgRating) return a.avgRating - b.avgRating;
+          return userId ? (b.matchPercentage - a.matchPercentage) : a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      }
+
+      // 3. Alphabetical Sorts (asc / desc)
+      const sortDirection = filters?.sort === 'desc' ? -1 : 1;
+      const nameCompare = a.name.toLowerCase().localeCompare(b.name.toLowerCase()) * sortDirection;
+      
+      if (nameCompare !== 0) return nameCompare;
+      
+      // Ultimate fallback
+      return userId ? (b.matchPercentage - a.matchPercentage) : 0;
+  });
+
+  const totalCount = mappedRecipes.length;
+  const paginatedRecipes = mappedRecipes.slice(skip, skip + take);
+  
+  return { recipes: paginatedRecipes, totalCount, hasMore: skip + take < totalCount };
+};
+
+export const getRecipeBySlug = async (slug: string, userId?: string, activeHouseholdId?: string) => {
+  const [recipe, context] = await Promise.all([
+    prisma.recipe.findUnique({
+      where: { slug },
+      include: {
+        ingredients: { orderBy: { order: 'asc' }, include: { ingredient: true, unit: true, modifier: true } },
+        category: true, subcategory: true, tags: true, author: userProfileSelect,
+        images: { orderBy: { order: 'asc' } },
+        comments: { include: { user: userProfileSelect }, orderBy: { createdAt: 'desc' } },
+        favorites: { where: { userId } }
+      }
+    }),
+    getUserHouseholdContext(activeHouseholdId)
+  ]);
+
+  if (!recipe) return null;
+
+  if (recipe.visibility === 'PRIVATE' && recipe.authorId !== userId) return null;
+  if (recipe.visibility === 'HOUSEHOLD' && recipe.householdId !== activeHouseholdId && recipe.authorId !== userId) return null;
+
+  const baseRecipe = mapRecipeToDto(recipe, context.pantryIds, context.pantrySubGroups, context.householdStapleIds);
+
+  if (!baseRecipe) return null;
+
+  // Parse and hydrate linked recipes via [[recipe:slug]] syntax
+  const linkRegex = /\[\[recipe:([a-zA-Z0-9-]+)\]\]/g;
+  const matches = [...(baseRecipe.instructions?.matchAll(linkRegex) || [])];
+  const linkedSlugs = matches.map(m => m[1]);
+
+  const finalRecipe = baseRecipe as typeof baseRecipe & { linkedRecipes?: any[] };
+
+  if (linkedSlugs.length > 0) {
+    const linkedRecipes = await prisma.recipe.findMany({
+      where: { slug: { in: linkedSlugs } },
+      include: fallbackIncludes
+    });
+    finalRecipe.linkedRecipes = linkedRecipes.map((lr: any) =>
+      mapRecipeToDto(lr, context.pantryIds, context.pantrySubGroups, context.householdStapleIds)
+    );
+  }
+
+  return finalRecipe;
+};
+
+export const getFavoriteRecipes = async (userId: string, activeHouseholdId?: string) => {
+  const [recipes, context] = await Promise.all([
+    prisma.recipe.findMany({
+      where: { favorites: { some: { userId } } },
+      include: recipeIncludes(userId)
+    }),
+    getUserHouseholdContext(activeHouseholdId)
+  ]);
+
+  return recipes.map((recipe: any) => mapRecipeToDto(recipe, context.pantryIds, context.pantrySubGroups, context.householdStapleIds));
+};
+
+export const getAuthoredRecipes = async (userId: string, activeHouseholdId?: string) => {
+  const [recipes, context] = await Promise.all([
+    prisma.recipe.findMany({
+      where: { authorId: userId },
+      include: recipeIncludes(userId),
+      orderBy: { createdAt: 'desc' }
+    }),
+    getUserHouseholdContext(activeHouseholdId)
+  ]);
+
+  return recipes.map((recipe: any) => mapRecipeToDto(recipe, context.pantryIds, context.pantrySubGroups, context.householdStapleIds));
+};
+
+export const toggleRecipeFavorite = async (userId: string, activeHouseholdId: string, recipeSlug: string) => {
+    const recipe = await prisma.recipe.findUnique({ where: { slug: recipeSlug }, select: { id: true } });
+    if (!recipe) throw new Error('Recipe not found');
+  
+    const existingFavorite = await prisma.favorite.findUnique({
+      where: { userId_recipeId: { userId, recipeId: recipe.id } },
+    });
+  
+    if (existingFavorite) {
+      await prisma.favorite.delete({
+        where: { userId_recipeId: { userId, recipeId: recipe.id } },
+      });
+      return { favorited: false };
+    } else {
+      await prisma.favorite.create({
+        data: { 
+          userId, 
+          recipeId: recipe.id,
+          householdId: activeHouseholdId
+        },
+      });
+      return { favorited: true };
+    }
+  };
+
+
+================================================================================
+FILE: server/src/services/__tests__/pantryService.test.ts
+================================================================================
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as pantryService from '../pantryService.js';
+import { prisma } from '../../config/db.js';
+
+// --- MOCK DEFINITIONS --- //
+vi.mock('../../config/db.js', () => ({
+  prisma: {
+    $transaction: vi.fn(async (cb) => cb(prisma)),
+    pantryItem: {
+      findMany: vi.fn(),
+      deleteMany: vi.fn(),
+      createMany: vi.fn()
+    }
+  }
+}));
+
+describe('Pantry Service', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  describe('fetchHouseholdPantry', () => {
+    it('should fetch and return pantry items ordered by createdAt descending with relations', async () => {
+      const mockItems = [
+        { id: 'pantry-1', householdId: 'house-1', ingredientId: 'ing-1', quantity: 2, unitId: 'unit-1' },
+        { id: 'pantry-2', householdId: 'house-1', ingredientId: 'ing-2', quantity: 1, unitId: null }
+      ];
+      vi.mocked(prisma.pantryItem.findMany).mockResolvedValue(mockItems as any);
+
+      const result = await pantryService.fetchHouseholdPantry('house-1');
+
+      expect(prisma.pantryItem.findMany).toHaveBeenCalledWith({
+        where: { householdId: 'house-1' },
+        include: {
+          ingredient: true,
+          unit: true,
+          addedBy: { select: { alias: true, firstName: true } }
+        },
+        orderBy: { createdAt: 'desc' }
+      });
+      expect(result).toEqual(mockItems);
+    });
+
+    it('should return an empty array if pantry is empty', async () => {
+      vi.mocked(prisma.pantryItem.findMany).mockResolvedValue([]);
+
+      const result = await pantryService.fetchHouseholdPantry('house-1');
+
+      expect(result).toEqual([]);
+    });
+  });
+
+  describe('updateHouseholdPantry', () => {
+    it('should clear existing pantry items and return true when items list is empty', async () => {
+      const result = await pantryService.updateHouseholdPantry('house-1', [], 'user-1');
+
+      expect(prisma.$transaction).toHaveBeenCalled();
+      expect(prisma.pantryItem.deleteMany).toHaveBeenCalledWith({
+        where: { householdId: 'house-1' }
+      });
+      expect(prisma.pantryItem.createMany).not.toHaveBeenCalled();
+      expect(result).toBe(true);
+    });
+
+    it('should delete existing items and create new ones with parsed quantities and dates', async () => {
+      const itemsToUpdate = [
+        {
+          ingredientId: 'ing-1',
+          quantity: '2.5',
+          unitId: 'unit-1',
+          expiresAt: '2026-12-31T00:00:00.000Z'
+        },
+        {
+          ingredientId: 'ing-2',
+          quantity: undefined,
+          unitId: null,
+          expiresAt: null
+        }
+      ];
+
+      const result = await pantryService.updateHouseholdPantry('house-1', itemsToUpdate, 'user-1');
+
+      expect(prisma.pantryItem.deleteMany).toHaveBeenCalledWith({
+        where: { householdId: 'house-1' }
+      });
+      expect(prisma.pantryItem.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            householdId: 'house-1',
+            ingredientId: 'ing-1',
+            addedById: 'user-1',
+            quantity: 2.5,
+            unitId: 'unit-1',
+            expiresAt: new Date('2026-12-31T00:00:00.000Z')
+          },
+          {
+            householdId: 'house-1',
+            ingredientId: 'ing-2',
+            addedById: 'user-1',
+            quantity: null,
+            unitId: null,
+            expiresAt: null
+          }
+        ],
+        skipDuplicates: true
+      });
+      expect(result).toBe(true);
+    });
+
+    it('should handle numeric quantities passed directly without throwing', async () => {
+      const itemsToUpdate = [
+        {
+          ingredientId: 'ing-1',
+          quantity: 5 as any,
+          unitId: 'unit-1'
+        }
+      ];
+
+      await pantryService.updateHouseholdPantry('house-1', itemsToUpdate, 'user-1');
+
+      expect(prisma.pantryItem.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            householdId: 'house-1',
+            ingredientId: 'ing-1',
+            addedById: 'user-1',
+            quantity: 5,
+            unitId: 'unit-1',
+            expiresAt: null
+          }
+        ],
+        skipDuplicates: true
+      });
+    });
+  });
+
+  describe('appendToHouseholdPantry', () => {
+    it('should return true immediately without calling createMany if items list is empty', async () => {
+      const result = await pantryService.appendToHouseholdPantry('house-1', [], 'user-1');
+
+      expect(prisma.pantryItem.createMany).not.toHaveBeenCalled();
+      expect(result).toBe(true);
+    });
+
+    it('should append new items correctly with parsed numbers and dates', async () => {
+      const itemsToAppend = [
+        {
+          ingredientId: 'ing-3',
+          quantity: '10',
+          unitId: 'unit-2',
+          expiresAt: '2027-01-01T00:00:00.000Z'
+        }
+      ];
+
+      const result = await pantryService.appendToHouseholdPantry('house-1', itemsToAppend, 'user-1');
+
+      expect(prisma.pantryItem.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            householdId: 'house-1',
+            ingredientId: 'ing-3',
+            addedById: 'user-1',
+            quantity: 10,
+            unitId: 'unit-2',
+            expiresAt: new Date('2027-01-01T00:00:00.000Z')
+          }
+        ],
+        skipDuplicates: true
+      });
+      expect(result).toBe(true);
+    });
+  });
+
+  describe('removeMultipleFromHouseholdPantry', () => {
+    it('should remove multiple pantry items matching household and ingredient IDs', async () => {
+      const ingredientIds = ['ing-1', 'ing-2'];
+      
+      await pantryService.removeMultipleFromHouseholdPantry('house-1', ingredientIds);
+
+      expect(prisma.pantryItem.deleteMany).toHaveBeenCalledWith({
+        where: {
+          householdId: 'house-1',
+          ingredientId: { in: ingredientIds }
+        }
+      });
+    });
+
+    it('should handle empty ingredientIds array without error', async () => {
+      await pantryService.removeMultipleFromHouseholdPantry('house-1', []);
+
+      expect(prisma.pantryItem.deleteMany).toHaveBeenCalledWith({
+        where: {
+          householdId: 'house-1',
+          ingredientId: { in: [] }
+        }
+      });
+    });
+  });
+});
+
+
+================================================================================
+FILE: server/src/services/__tests__/recipeService.test.ts
+================================================================================
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as recipeService from '../recipeService.js';
+import { prisma } from '../../config/db.js';
+import { mapRecipeToDto, generateUniqueSlug } from '../../utils/helperFunctions.js';
+
+// --- MOCK DEFINITIONS --- //
+
+vi.mock('../../config/db.js', () => ({
+  prisma: {
+    // Mock the transaction to immediately execute the callback with the prisma mock
+    $transaction: vi.fn(async (cb) => cb(prisma)),
+    category: { findUnique: vi.fn() },
+    recipe: { 
+      create: vi.fn(), 
+      update: vi.fn(), 
+      delete: vi.fn(), 
+      findUnique: vi.fn(), 
+      findMany: vi.fn() 
+    },
+    recipeIngredient: { deleteMany: vi.fn() },
+    pantryItem: { findMany: vi.fn() },
+    householdStaple: { findMany: vi.fn() },
+    favorite: { findUnique: vi.fn(), create: vi.fn(), delete: vi.fn() }
+  }
+}));
+
+vi.mock('../../utils/helperFunctions.js', () => ({
+  mapRecipeToDto: vi.fn((recipe) => ({ ...recipe, mapped: true })),
+  generateUniqueSlug: vi.fn((name) => `${name}-slug`)
+}));
+
+describe('Recipe Service', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    
+    // Set up default household context responses
+    vi.mocked(prisma.pantryItem.findMany).mockResolvedValue([]);
+    vi.mocked(prisma.householdStaple.findMany).mockResolvedValue([]);
+  });
+
+  describe('createRecipe', () => {
+    const mockData = {
+      name: 'Test Recipe',
+      categoryId: 'cat-1',
+      ingredients: [{ amount: '2', ingredientId: 'ing-1', unitId: 'unit-1' }]
+    };
+
+    it('should throw an error if the category does not exist', async () => {
+      vi.mocked(prisma.category.findUnique).mockResolvedValue(null);
+
+      await expect(recipeService.createRecipe('user-1', 'house-1', mockData))
+        .rejects
+        .toThrow('Category not found.'); //
+    });
+
+    it('should create a recipe successfully', async () => {
+      vi.mocked(prisma.category.findUnique).mockResolvedValue({ id: 'cat-1' } as any);
+      vi.mocked(prisma.recipe.create).mockResolvedValue({ id: 'recipe-1', name: 'Test Recipe' } as any);
+
+      const result = await recipeService.createRecipe('user-1', 'house-1', mockData);
+
+      expect(generateUniqueSlug).toHaveBeenCalledWith('Test Recipe'); //
+      expect(prisma.recipe.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            name: 'Test Recipe',
+            slug: 'Test Recipe-slug',
+            author: { connect: { id: 'user-1' } }, //
+            household: { connect: { id: 'house-1' } } //[cite: 4]
+          })
+        })
+      );
+      expect(result).toEqual({ id: 'recipe-1', name: 'Test Recipe' });
+    });
+  });
+
+  describe('updateRecipe', () => {
+    const updateData = {
+      name: 'Updated Recipe',
+      categoryId: 'cat-1',
+      ingredients: []
+    };
+
+    it('should throw an error if recipe is not found or unauthorized', async () => {
+      vi.mocked(prisma.recipe.findUnique).mockResolvedValue({ authorId: 'other-user' } as any);
+
+      await expect(recipeService.updateRecipe('recipe-1', 'user-1', updateData, 'USER'))
+        .rejects
+        .toThrow('Unauthorized or Recipe not found.'); //[cite: 4]
+    });
+
+    it('should update the recipe if authorized (as author, ADMIN, or ROOT)', async () => {
+      vi.mocked(prisma.recipe.findUnique).mockResolvedValue({ authorId: 'other-user', visibility: 'PUBLIC' } as any);
+      vi.mocked(prisma.recipe.update).mockResolvedValue({ id: 'recipe-1' } as any);
+
+      // Testing ADMIN and ROOT overrides
+      await recipeService.updateRecipe('recipe-1', 'user-1', updateData, 'ADMIN');
+      await recipeService.updateRecipe('recipe-1', 'user-1', updateData, 'ROOT');
+
+      // It should delete existing ingredients before updating
+      expect(prisma.recipeIngredient.deleteMany).toHaveBeenCalledWith({ where: { recipeId: 'recipe-1' } });
+      expect(prisma.recipe.update).toHaveBeenCalled();
+    });
+  });
+
+  describe('deleteRecipe', () => {
+    it('should throw an error if user is not author and not admin or root', async () => {
+      vi.mocked(prisma.recipe.findUnique).mockResolvedValue({ authorId: 'other-user' } as any);
+
+      await expect(recipeService.deleteRecipe('recipe-1', 'user-1', 'USER'))
+        .rejects
+        .toThrow('Unauthorized');
+    });
+
+    it('should delete the recipe if user is the author, ADMIN, or ROOT', async () => {
+      vi.mocked(prisma.recipe.findUnique).mockResolvedValue({ authorId: 'user-1' } as any);
+      
+      await recipeService.deleteRecipe('recipe-1', 'user-1', 'USER');
+      expect(prisma.recipe.delete).toHaveBeenCalledWith({ where: { id: 'recipe-1' } });
+
+      vi.mocked(prisma.recipe.findUnique).mockResolvedValue({ authorId: 'other-user' } as any);
+      await recipeService.deleteRecipe('recipe-1', 'user-1', 'ROOT');
+      expect(prisma.recipe.delete).toHaveBeenCalledWith({ where: { id: 'recipe-1' } });
+    });
+  });
+
+  describe('getRecipeBySlug', () => {
+    it('should return null if recipe is PRIVATE and user is not author', async () => {
+      vi.mocked(prisma.recipe.findUnique).mockResolvedValue({
+        visibility: 'PRIVATE',
+        authorId: 'other-user'
+      } as any);
+
+      const result = await recipeService.getRecipeBySlug('some-slug', 'user-1');
+
+      expect(result).toBeNull(); //[cite: 4]
+    });
+
+    it('should return mapped DTO if recipe is found and public', async () => {
+      const mockRecipe = { id: 'recipe-1', visibility: 'PUBLIC' };
+      vi.mocked(prisma.recipe.findUnique).mockResolvedValue(mockRecipe as any);
+
+      const result = await recipeService.getRecipeBySlug('some-slug', 'user-1');
+
+      expect(mapRecipeToDto).toHaveBeenCalled(); //[cite: 4]
+      expect(result).toEqual({ ...mockRecipe, mapped: true });
+    });
+  });
+
+  describe('toggleRecipeFavorite', () => {
+    it('should throw an error if recipe is not found', async () => {
+      vi.mocked(prisma.recipe.findUnique).mockResolvedValue(null);
+
+      await expect(recipeService.toggleRecipeFavorite('user-1', 'house-1', 'bad-slug'))
+        .rejects
+        .toThrow('Recipe not found'); //[cite: 4]
+    });
+
+    it('should delete favorite if it already exists', async () => {
+      vi.mocked(prisma.recipe.findUnique).mockResolvedValue({ id: 'recipe-1' } as any);
+      vi.mocked(prisma.favorite.findUnique).mockResolvedValue({ userId: 'user-1' } as any);
+
+      const result = await recipeService.toggleRecipeFavorite('user-1', 'house-1', 'some-slug');
+
+      expect(prisma.favorite.delete).toHaveBeenCalledWith({
+        where: { userId_recipeId: { userId: 'user-1', recipeId: 'recipe-1' } } //[cite: 4]
+      });
+      expect(result).toEqual({ favorited: false }); //[cite: 4]
+    });
+
+    it('should create favorite if it does not exist', async () => {
+      vi.mocked(prisma.recipe.findUnique).mockResolvedValue({ id: 'recipe-1' } as any);
+      vi.mocked(prisma.favorite.findUnique).mockResolvedValue(null);
+
+      const result = await recipeService.toggleRecipeFavorite('user-1', 'house-1', 'some-slug');
+
+      expect(prisma.favorite.create).toHaveBeenCalledWith({
+        data: { userId: 'user-1', recipeId: 'recipe-1', householdId: 'house-1' } //[cite: 4]
+      });
+      expect(result).toEqual({ favorited: true }); //[cite: 4]
+    });
+  });
+
+  describe('getMatches', () => {
+    it('should fetch recipes using household context and map them to DTO', async () => {
+      vi.mocked(prisma.recipe.findMany).mockResolvedValue([{ id: 'recipe-1', name: 'Zebra Cake' }] as any);
+      
+      const result = await recipeService.getMatches('user-1', 'house-1', { limit: 12, page: 1 } as any);
+
+      expect(prisma.pantryItem.findMany).toHaveBeenCalledWith({
+        where: { householdId: 'house-1' },
+        include: { ingredient: { select: { subGroupId: true } } } //[cite: 4]
+      });
+      
+      expect(prisma.householdStaple.findMany).toHaveBeenCalledWith({
+        where: { householdId: 'house-1' } //[cite: 4]
+      });
+
+      expect(mapRecipeToDto).toHaveBeenCalled(); //[cite: 4]
+      expect(result.totalCount).toBe(1); //[cite: 4]
+      expect(result.recipes[0]).toHaveProperty('mapped', true);
+    });
+  });
+});
+
+
+================================================================================
+FILE: server/src/utils/helperFunctions.ts
+================================================================================
+const userProfileSelect = {
+    select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        alias: true
+    }
+};
+
+export const slugify = (text: string): string => {
+  return text
+    .toString()
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, '-')           
+    .replace(/[^\w\-]+/g, '')       
+    .replace(/\-\-+/g, '-')         
+    .replace(/^-+/, '')             
+    .replace(/-+$/, '');            
+};
+
+/**
+ * Generates a unique slug by appending a short random suffix.
+ * Using a 6-character alphanumeric suffix provides ~2 billion permutations,
+ * making collisions virtually impossible even with thousands of recipes.
+ */
+export const generateUniqueSlug = (name: string): string => {
+  const baseSlug = slugify(name) || 'recipe';
+  const suffix = Math.random().toString(36).substring(2, 8);
+  return `${baseSlug}-${suffix}`;
+};
+
+export const mapRecipeToDto = (
+  recipe: any, 
+  pantryIds: Set<string> = new Set(), 
+  pantrySubGroups: Set<string> = new Set(),
+  householdStapleIds: Set<string> = new Set(),
+  showStaples: boolean = false,
+  allowSubstitutions: boolean = true
+) => {
+  if (!recipe) return null;
+
+  // Map and Flatten Ingredients (with Smart Substitutions & Hybrid Staples)
+  const ingredients = recipe.ingredients?.map((ri: any) => {
+    // An item is available if it's physically in the pantry OR if it's a household staple
+    const isPhysicallyOwned = pantryIds.has(ri.ingredientId);
+    const isPersonalStaple = householdStapleIds.has(ri.ingredientId);
+    const inPantry = isPhysicallyOwned;
+
+    // Check if missing but a valid substitute exists in the pantry
+    const isSubstituted = !inPantry && !!ri.ingredient.subGroupId && pantrySubGroups.has(ri.ingredient.subGroupId);
+
+    const isGlobalStaple = ri.ingredient.isDefaultStaple;
+    const isStaple = isGlobalStaple || isPersonalStaple;
+
+    return {
+      id: ri.id,
+      ingredientId: ri.ingredientId,
+      sectionName: ri.sectionName,
+      name: ri.ingredient.name,
+      subGroupId: ri.ingredient.subGroupId,
+      isStaple,
+      isGlobalStaple,
+      isPersonalStaple,
+      amount: ri.amount,
+      unit: ri.unit ? {
+        id: ri.unit.id,
+        name: ri.unit.name,
+        abbreviation: ri.unit.abbreviation
+      } : null,
+      modifierId: ri.modifierId,
+      modifier: ri.modifier ? ri.modifier.name : null,
+      inPantry,
+      isSubstituted,
+      isOptional: !!ri.isOptional
+    };
+  }) || [];
+
+  // Calculate Missing Ingredients
+  const missingIngredients = ingredients.filter((i: any) => {
+    if (i.isOptional) return false; // Optional ingredients never count as missing blockers
+    if (i.inPantry) return false;
+    if (allowSubstitutions && i.isSubstituted) return false;
+    if (!showStaples && i.isStaple) return false;
+    return true;
+});
+
+  const totalIngredients = ingredients.length;
+  
+  // Match percentage now benefits from substitutions!
+  const matchPercentage = totalIngredients > 0 
+    ? Math.round(((totalIngredients - missingIngredients.length) / totalIngredients) * 100)
+    : 0;
+
+  // Calculate Average Rating
+  const validComments = recipe.comments?.filter((c: any) => c.rating > 0) || [];
+  const avgRating = validComments.length > 0 
+    ? Number((validComments.reduce((acc: number, c: any) => acc + c.rating, 0) / validComments.length).toFixed(1))
+    : 0;
+
+  return {
+    id: recipe.id,
+    name: recipe.name,
+    slug: recipe.slug,
+    summary: recipe.summary,
+    instructions: recipe.instructions,
+    notes: recipe.notes,
+    visibility: recipe.visibility,
+    
+    prepTime: recipe.prepTime || 0,
+    cookTime: recipe.cookTime || 0,
+    totalTime: recipe.totalTime || (recipe.prepTime || 0) + (recipe.cookTime || 0),
+    servings: recipe.servings || 1,
+    method: recipe.method,
+    imageUrl: recipe.imageUrl,
+    images: recipe.images?.map((img: any) => ({
+      id: img.id,
+      url: img.url,
+      isMain: img.isMain,
+      order: img.order
+    })) || [],
+    nutrition: recipe.nutrition || {},
+    sourceName: recipe.sourceName,
+    sourceUrl: recipe.sourceUrl,
+
+    author: recipe.author ? {
+      id: recipe.author.id,
+      email: recipe.author.email,
+      firstName: recipe.author.firstName,
+      lastName: recipe.author.lastName,
+      alias: recipe.author.alias,
+      handle: recipe.author.email.split('@')[0]
+    } : null,
+
+    category: recipe.category ? {
+      id: recipe.category.id,
+      name: recipe.category.name
+    } : null,
+    
+    subcategory: recipe.subcategory ? {
+      id: recipe.subcategory.id,
+      name: recipe.subcategory.name
+    } : null,
+
+    tags: recipe.tags?.map((t: any) => ({
+      id: t.id,
+      name: t.name,
+      code: t.code
+    })) || [],
+
+    ingredients,
+    missingIngredients, 
+    missingCount: missingIngredients.length,
+    matchPercentage,
+    
+    avgRating,
+    isFavorite: !!recipe.favorites?.length,
+    comments: recipe.comments?.map((comment: any) => ({
+      ...comment,
+      user: comment.user ? {
+        id: comment.user.id,
+        email: comment.user.email,
+        firstName: comment.user.firstName,
+        lastName: comment.user.lastName,
+        alias: comment.user.alias
+      } : null
+    })),
+  };
+};
+
+
+================================================================================
+FILE: server/src/utils/responseHandler.ts
+================================================================================
+import type { Response } from 'express';
+
+export const sendSuccess = (res: Response, data: any, message = "Success", statusCode = 200) => {
+  return res.status(statusCode).json({
+    status: "success",
+    message,
+    data,
+  });
+};
+
+export const sendError = (res: Response, message = "Internal Server Error", statusCode = 500, error: any = null) => {
+  return res.status(statusCode).json({
+    status: "error",
+    message,
+    ...(process.env.NODE_ENV !== 'production' && { details: error?.message || error }),
+  });
+};
+
+
