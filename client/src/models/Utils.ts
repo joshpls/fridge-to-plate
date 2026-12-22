@@ -62,9 +62,9 @@ export interface NutritionProps {
 export interface IngredientRow {
   id: string;
   index: number;
-  ingredient: { ingredientId: string; amount: number | ''; unitId: string, modifierId?: string };
+  ingredient: { ingredientId: string; amount: number | ''; unitId: string, modifierId?: string, isOptional?: boolean };
   taxonomy: TaxonomyData;
-  handleIngredientChange: (index: number, field: string, value: string) => void;
+  handleIngredientChange: (index: number, field: string, value: string | boolean) => void;
   removeIngredientRow: (index: number) => void;
 };
 

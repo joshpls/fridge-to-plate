@@ -1,4 +1,6 @@
 // src/pages/RecipeDetail.tsx
+// NOTE: This layout is mirrored by RecipePreview.tsx (the AddRecipe draft preview
+// overlay) — keep section chrome/typography in sync when changing either file.
 import { useEffect, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { addIngredientsToShoppingList } from '../utils/shoppingUtils';
@@ -492,7 +494,7 @@ const RecipeDetail = () => {
 
     const prepareCookModeData = () => {
         let expandedSteps: Array<{ text: string; sectionName: string | null }> = [];
-        let expandedIngredients = [...formattedIngredients];
+        let expandedIngredients: any[] = [...formattedIngredients];
 
         const instructionSections = parseStructuredInstructions(recipe.instructions || '');
 

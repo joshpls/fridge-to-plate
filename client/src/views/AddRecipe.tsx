@@ -14,6 +14,7 @@ import { AddNutrition } from '../components/recipes/AddNutrition';
 import { RecipeImporter } from '../components/recipes/RecipeImporter';
 import { ImageEditorModal } from '../components/recipes/ImageEditorModal';
 import { SortableInstructionRow } from '../components/recipes/SortableInstructionRow';
+import { RecipePreview } from '../components/recipes/RecipePreview';
 
 import {
   DndContext,
@@ -44,6 +45,7 @@ const AddRecipe = () => {
     const [taxonomy, setTaxonomy] = useState<TaxonomyData | null>(null);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    const [isPreviewOpen, setIsPreviewOpen] = useState(false);
     const [isUploading, setIsUploading] = useState(false);
     const [editorFile, setEditorFile] = useState<File | string | null>(null);
     const [editorTarget, setEditorTarget] = useState<'main' | 'additional' | null>(null);
@@ -159,7 +161,7 @@ const AddRecipe = () => {
         setFormData(prev => ({ ...prev, tagIds: prev.tagIds.includes(tagId) ? prev.tagIds.filter(id => id !== tagId) : [...prev.tagIds, tagId] }));
     };
 
-    const handleIngredientChange = (index: number, field: string, value: string) => {
+    const handleIngredientChange = (index: number, field: string, value: string | boolean) => {
         const newIngredients = [...formData.ingredients];
         newIngredients[index] = { ...newIngredients[index], [field]: value };
         setFormData(prev => ({ ...prev, ingredients: newIngredients }));
@@ -510,6 +512,21 @@ const uploadFileToServer = async (file: File) => {
         return cleaned;
     };
 
+    // Shared cancel: deletes uncommitted image uploads, then leaves the form.
+    const handleCancel = async () => {
+        for (const url of uncommittedUploadsRef.current) {
+            try {
+                await fetch(`${API_BASE}/upload`, {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('token') || ''}` },
+                    body: JSON.stringify({ imageUrl: url })
+                });
+            } catch (e) {}
+        }
+        uncommittedUploadsRef.current.clear();
+        navigate(-1);
+    };
+
     const handleAutoPopulateImport = (parsedData: any, skippedIngredients: any[], missingUnits: any[]) => {
         setFormData((prev: RecipeFormData) => {
 
@@ -659,22 +676,18 @@ const uploadFileToServer = async (file: File) => {
                 <div className="flex items-center gap-3 w-full sm:w-auto">
                     <button 
                         type="button" 
-                        onClick={async () => {
-                            for (const url of uncommittedUploadsRef.current) {
-                                try {
-                                    await fetch(`${API_BASE}/upload`, {
-                                        method: 'DELETE',
-                                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('token') || ''}` },
-                                        body: JSON.stringify({ imageUrl: url })
-                                    });
-                                } catch (e) {}
-                            }
-                            uncommittedUploadsRef.current.clear();
-                            navigate(-1);
-                        }} 
+                        onClick={handleCancel}
                         className="w-full sm:w-auto bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 px-6 py-3 sm:py-3.5 rounded-xl font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-all active:scale-95"
                     >
                         Cancel
+                    </button>
+                    {/* Preview opens a read-only draft view — keep in sync with RecipePreview.tsx */}
+                    <button
+                        type="button"
+                        onClick={() => setIsPreviewOpen(true)}
+                        className="w-full sm:w-auto bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 px-6 py-3 sm:py-3.5 rounded-xl font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-all active:scale-95"
+                    >
+                        Preview
                     </button>
                     <button type="submit" disabled={saving} className="w-full sm:w-auto bg-gray-900 dark:bg-orange-500 text-white px-8 py-3 sm:py-3.5 rounded-xl font-black hover:bg-orange-600 dark:hover:bg-orange-600 transition-all shadow-lg shadow-gray-200 dark:shadow-none active:scale-95 disabled:opacity-50">
                         {saving ? 'Saving...' : (isEditMode ? 'Update Recipe' : 'Save Recipe')}
@@ -1047,6 +1060,20 @@ const uploadFileToServer = async (file: File) => {
                     isOpen={!!editorFile}
                     onClose={() => setEditorFile(null)}
                     onSave={handleEditorSave}
+                />
+            )}
+
+            {/* Full-screen draft preview. Rendered inside the form so the form never
+                unmounts — all field state survives opening/closing the preview. */}
+            {isPreviewOpen && taxonomy && (
+                <RecipePreview
+                    draft={{ ...formData, nutrition: cleanNutritionData(formData.nutrition) }}
+                    instructionItems={instructionItems}
+                    taxonomy={taxonomy}
+                    isEditMode={isEditMode}
+                    saving={saving}
+                    onBackToEdit={() => setIsPreviewOpen(false)}
+                    onCancel={handleCancel}
                 />
             )}
         </form>
