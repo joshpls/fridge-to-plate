@@ -1,3 +1,6 @@
+// Shared hero-banner fallback for recipe display surfaces (RecipeDetail, RecipePreview).
+export const DEFAULT_BANNER_IMAGE = 'https://images.unsplash.com/photo-1495521821757-a1efb6729352?w=1200&q=80';
+
 /**
  * DB -> UI: Injects 'Fake Headers' into the flat array based on sectionName changes
  */

@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { addIngredientsToShoppingList } from '../utils/shoppingUtils';
 import { CompactNutritionDisplay } from '../components/recipes/CompactNutrition';
-import { CookMode } from '../components/recipes/CookMode';
+import { CookMode, type CookIngredientRow } from '../components/recipes/CookMode';
 import { ShareButton } from '../components/ui/ShareButton';
 import { useAuth } from '../context/AuthContext';
 import { getDisplayName } from '../utils/userUtils';
@@ -20,7 +20,7 @@ import { taxonomyService } from '../services/taxonomyService';
 import { pantryService } from '../services/pantryService';
 import { storageService } from '../services/storageService';
 import { refreshPantryCount } from '../utils/events';
-import { formatDecimalToQuantity, rehydrateIngredients } from '../utils/recipeUtils';
+import { DEFAULT_BANNER_IMAGE, formatDecimalToQuantity, rehydrateIngredients } from '../utils/recipeUtils';
 import { parseStructuredInstructions } from '../utils/instructionUtils';
 
 const RecipeDetail = () => {
@@ -494,7 +494,7 @@ const RecipeDetail = () => {
 
     const prepareCookModeData = () => {
         let expandedSteps: Array<{ text: string; sectionName: string | null }> = [];
-        let expandedIngredients: any[] = [...formattedIngredients];
+        let expandedIngredients: CookIngredientRow[] = [...formattedIngredients];
 
         const instructionSections = parseStructuredInstructions(recipe.instructions || '');
 
@@ -558,7 +558,7 @@ const RecipeDetail = () => {
 
             {/* Screen Banner Image (Hidden on Print) */}
             <div className="w-full h-64 sm:h-80 md:h-96 rounded-3xl overflow-hidden mb-4 relative shadow-sm print:hidden">
-                <img src={getNetworkImageUrl(activeBannerImage || recipe.imageUrl || 'https://images.unsplash.com/photo-1495521821757-a1efb6729352?w=1200&q=80')} alt={recipe.name} className="w-full h-full object-cover"/>
+                <img src={getNetworkImageUrl(activeBannerImage || recipe.imageUrl || DEFAULT_BANNER_IMAGE)} alt={recipe.name} className="w-full h-full object-cover"/>
                 <div className="absolute inset-0 bg-linear-to-t from-black/60 to-transparent" />
                 
                 <div className="absolute top-4 right-4 flex items-center gap-2 z-10">

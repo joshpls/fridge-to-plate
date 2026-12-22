@@ -64,7 +64,11 @@ export interface IngredientRow {
   index: number;
   ingredient: { ingredientId: string; amount: number | ''; unitId: string, modifierId?: string, isOptional?: boolean };
   taxonomy: TaxonomyData;
-  handleIngredientChange: (index: number, field: string, value: string | boolean) => void;
+  // Overloads keep boolean values restricted to the isOptional toggle.
+  handleIngredientChange: {
+      (index: number, field: string, value: string): void;
+      (index: number, field: 'isOptional', value: boolean): void;
+  };
   removeIngredientRow: (index: number) => void;
 };
 

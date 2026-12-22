@@ -5,13 +5,11 @@
 // shopping list, cook mode, print/share, scaling, step checkboxes, or lightbox.
 import { useEffect } from 'react';
 import { getNetworkImageUrl } from '../../utils/apiConfig';
-import { dehydrateIngredients, rehydrateIngredients, formatDecimalToQuantity } from '../../utils/recipeUtils';
+import { DEFAULT_BANNER_IMAGE, dehydrateIngredients, rehydrateIngredients, formatDecimalToQuantity } from '../../utils/recipeUtils';
 import { dehydrateInstructions, parseStructuredInstructions, type InstructionItem } from '../../utils/instructionUtils';
 import type { RecipeFormData, TaxonomyData } from '../../models/Recipe';
 import { CompactNutritionDisplay } from './CompactNutrition';
 import { SourceAttribution } from './RenderSourceAttribution';
-
-const DEFAULT_BANNER_IMAGE = 'https://images.unsplash.com/photo-1495521821757-a1efb6729352?w=1200&q=80';
 
 interface RecipePreviewProps {
     draft: RecipeFormData;

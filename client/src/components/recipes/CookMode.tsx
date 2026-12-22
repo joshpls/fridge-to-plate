@@ -4,16 +4,19 @@ import { X, ChevronLeft, ChevronRight, List, PlaySquare, Volume2, Square } from 
 import { speakText } from '../../utils/ttsUtils';
 import { useAuth } from '../../context/AuthContext';
 
+export interface CookIngredientRow {
+    id: string;
+    isHeader?: boolean;
+    name: string;
+    displayAmount?: string;
+    modifier?: string;
+    isOptional?: boolean;
+}
+
 interface CookModeProps {
     recipeName: string;
     instructions: Array<string | { text: string; sectionName?: string | null }>;
-    ingredients: Array<{
-        id: string;
-        isHeader?: boolean;
-        name: string;
-        displayAmount?: string;
-        modifier?: string;
-    }>;
+    ingredients: CookIngredientRow[];
     onClose: () => void;
     checkedIngredients: Set<string>;
     setCheckedIngredients: React.Dispatch<React.SetStateAction<Set<string>>>;

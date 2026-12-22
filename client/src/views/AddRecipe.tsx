@@ -33,6 +33,9 @@ import {
 } from '@dnd-kit/sortable';
 import { storageService } from '../services/storageService';
 
+// Secondary-action button style shared by Cancel and Preview in the sticky action bar.
+const secondaryButtonClass = "w-full sm:w-auto bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 px-6 py-3 sm:py-3.5 rounded-xl font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-all active:scale-95";
+
 const AddRecipe = () => {
     const navigate = useNavigate();
     const { slug } = useParams<{ slug: string }>(); 
@@ -677,7 +680,7 @@ const uploadFileToServer = async (file: File) => {
                     <button 
                         type="button" 
                         onClick={handleCancel}
-                        className="w-full sm:w-auto bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 px-6 py-3 sm:py-3.5 rounded-xl font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-all active:scale-95"
+                        className={secondaryButtonClass}
                     >
                         Cancel
                     </button>
@@ -685,7 +688,7 @@ const uploadFileToServer = async (file: File) => {
                     <button
                         type="button"
                         onClick={() => setIsPreviewOpen(true)}
-                        className="w-full sm:w-auto bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 px-6 py-3 sm:py-3.5 rounded-xl font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-all active:scale-95"
+                        className={secondaryButtonClass}
                     >
                         Preview
                     </button>
