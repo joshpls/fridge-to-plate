@@ -4,16 +4,19 @@ import { fetchWithAuth } from '../../utils/apiClient';
 import { API_BASE } from '../../utils/apiConfig';
 import { toast } from 'react-hot-toast';
 
-export const HouseholdManager = () => {
-    const { user, switchHousehold } = useAuth();
+interface HouseholdManagerProps {
+    /** Hub's households-list refetch — keeps the switcher fresh after joins/leaves */
+    onHouseholdsChanged?: () => void;
+}
+
+export const HouseholdManager = ({ onHouseholdsChanged }: HouseholdManagerProps) => {
+    const { user, switchHousehold, updateUserParams } = useAuth();
     
     const [householdData, setHouseholdData] = useState<any>(null);
     const [myInvites, setMyInvites] = useState<any[]>([]);
     const [inviteLink, setInviteLink] = useState<string>("");
     
     const [inviteEmail, setInviteEmail] = useState('');
-    const [isEditingName, setIsEditingName] = useState(false);
-    const [editNameValue, setEditNameValue] = useState('');
 
     const fetchAllData = async () => {
         try {
@@ -25,7 +28,6 @@ export const HouseholdManager = () => {
             if (hhRes.ok) {
                 const data = await hhRes.json();
                 setHouseholdData(data.data);
-                setEditNameValue(data.data.name);
             }
             if (invRes.ok) {
                 const invData = await invRes.json();
@@ -39,33 +41,20 @@ export const HouseholdManager = () => {
     const myRole = householdData?.members?.find((m: any) => m.user.id === user?.id)?.role;
     const isPrivileged = myRole === 'OWNER' || myRole === 'ADMIN';
 
-    const handleUpdateName = async () => {
-        try {
-            await fetchWithAuth(`${API_BASE}/household/name`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: editNameValue })
-            });
-            setIsEditingName(false);
-            toast.success("Household name updated");
-            fetchAllData();
-        } catch (err) { toast.error("Failed to update name"); }
-    };
-
     const handleInvite = async (e: React.FormEvent) => {
         e.preventDefault();
         try {
             const res = await fetchWithAuth(`${API_BASE}/household/invite`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email: inviteEmail || undefined }) // Send generic if empty
+                body: JSON.stringify({ email: inviteEmail })
             });
             const result = await res.json();
 
             if (res.ok) {
                 setInviteLink(result.data.inviteLink);
                 setInviteEmail('');
-                toast.success(inviteEmail ? "Invite sent & link generated!" : "Generic link generated!");
+                toast.success("Invite link generated — share it!");
                 fetchAllData();
             } else {
                 toast.error(result.message || "Failed to generate link");
@@ -113,18 +102,6 @@ export const HouseholdManager = () => {
         }
     };
 
-    const handleLeaveHousehold = async () => {
-        if (!confirm("Are you sure you want to leave this household? You will be placed in a new personal household.")) return;
-        try {
-            const res = await fetchWithAuth(`${API_BASE}/household/leave`, { method: 'POST' });
-            const result = await res.json();
-            if (res.ok) {
-                toast.success("Left household");
-                await switchHousehold(result.data.newHouseholdId);
-            }
-        } catch (err) { toast.error("Failed to leave household"); }
-    };
-
     const handleAcceptInvite = async (token: string) => {
         try {
             const res = await fetchWithAuth(`${API_BASE}/household/join`, {
@@ -136,6 +113,8 @@ export const HouseholdManager = () => {
             if (res.ok) {
                 toast.success("Joined new household!");
                 await switchHousehold(result.data.householdId);
+                // Keep the hub's switcher list fresh (the new household now exists)
+                onHouseholdsChanged?.();
             }
         } catch (err) { toast.error("Failed to join"); }
     };
@@ -150,6 +129,23 @@ export const HouseholdManager = () => {
             toast.success("Invite rejected");
             fetchAllData();
         } catch (err) { toast.error("Failed to reject"); }
+    };
+
+    const handleLeave = async () => {
+        if (!confirm("Leave this household? Your pantry items, recipes, and favorites will be migrated to your new household.")) return;
+        try {
+            const res = await fetchWithAuth(`${API_BASE}/household/leave`, { method: 'POST' });
+            const result = await res.json();
+            if (res.ok) {
+                toast.success("Left household");
+                // Server assigned a fallback household; adopt it directly
+                // (no switchHousehold — that would clear the pantry we just migrated).
+                updateUserParams({ activeHouseholdId: result.data.newHouseholdId });
+                onHouseholdsChanged?.();
+            } else {
+                toast.error(result.message || "Failed to leave household");
+            }
+        } catch (err) { toast.error("Failed to leave household"); }
     };
 
     if (!householdData) return <div className="animate-pulse">Loading household...</div>;
@@ -175,37 +171,6 @@ export const HouseholdManager = () => {
                     </ul>
                 </div>
             )}
-
-            {/* HOUSEHOLD HEADER */}
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center bg-gray-50 dark:bg-gray-900 p-4 rounded-xl border border-gray-100 dark:border-gray-800 gap-4 sm:gap-0">
-                {isEditingName ? (
-                    <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto flex-1 sm:mr-4">
-                        <input 
-                            value={editNameValue} 
-                            onChange={(e) => setEditNameValue(e.target.value)}
-                            className="w-full sm:flex-1 p-2.5 sm:p-2 rounded-lg border border-gray-300 dark:bg-gray-800 dark:border-gray-700 outline-none focus:border-orange-500 text-sm"
-                        />
-                        <div className="flex gap-2">
-                            <button onClick={handleUpdateName} className="flex-1 sm:flex-none bg-blue-600 text-white px-4 py-2 sm:py-1 rounded-lg text-sm font-bold">Save</button>
-                            <button onClick={() => setIsEditingName(false)} className="flex-1 sm:flex-none bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 px-4 py-2 sm:py-1 rounded-lg text-sm font-bold">Cancel</button>
-                        </div>
-                    </div>
-                ) : (
-                    <div className="w-full">
-                        <div className="flex justify-between w-full items-start">
-                            <div>
-                                <p className="text-[10px] sm:text-xs text-gray-500 uppercase tracking-widest font-bold">Active Household</p>
-                                <h3 className="text-lg sm:text-xl font-black text-gray-900 dark:text-white flex items-center gap-2 mt-0.5">
-                                    {householdData.name}
-                                </h3>
-                            </div>
-                            {isPrivileged && (
-                                <button onClick={() => setIsEditingName(true)} className="text-xs text-blue-600 dark:text-blue-400 hover:text-blue-800 font-bold bg-blue-50 dark:bg-blue-900/30 px-3 py-1.5 rounded-lg">✏️ Edit</button>
-                            )}
-                        </div>
-                    </div>
-                )}
-            </div>
 
             {/* MEMBERS LIST */}
             <div>
@@ -235,15 +200,20 @@ export const HouseholdManager = () => {
                                         Remove Member
                                     </button>
                                 )}
-                                {householdData.members.length > 1 && m.user.id === user?.id && (
-                                    <button onClick={handleLeaveHousehold} className="flex-1 sm:flex-none text-xs text-red-600 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 px-3 py-2 sm:py-1 rounded-lg font-bold transition-colors">
-                                        Leave Household
-                                    </button>
-                                )}
                             </div>
                         </li>
                     ))}
                 </ul>
+            </div>
+
+            {/* DANGER ZONE: LEAVE HOUSEHOLD */}
+            <div>
+                <button
+                    onClick={handleLeave}
+                    className="text-xs text-red-600 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 px-4 py-2 rounded-lg font-bold transition-colors"
+                >
+                    Leave Household
+                </button>
             </div>
 
             {/* INVITE NEW MEMBER */}
@@ -266,7 +236,7 @@ export const HouseholdManager = () => {
 
                     {inviteLink && (
                         <div className="mt-4 p-4 bg-green-50 dark:bg-green-900/30 rounded-xl border border-green-200 flex flex-col gap-2">
-                            <p className="text-sm font-bold text-green-800 dark:text-green-400">Success! Send this link:</p>
+                            <p className="text-sm font-bold text-green-800 dark:text-green-400">Invite link generated — share it:</p>
                             <input 
                                 readOnly 
                                 value={inviteLink} 
@@ -284,7 +254,7 @@ export const HouseholdManager = () => {
                                 {householdData.invites.map((inv: any) => (
                                     <li key={inv.id} className="text-xs flex flex-col sm:flex-row sm:items-center justify-between bg-white dark:bg-gray-800 p-3 rounded-lg border border-gray-100 dark:border-gray-700 gap-2 sm:gap-0">
                                         <div className="flex flex-col">
-                                            <span className="font-bold text-gray-800 dark:text-gray-200">{inv.email || 'Generic Link'}</span>
+                                            <span className="font-bold text-gray-800 dark:text-gray-200">{inv.email}</span>
                                             <span className="text-gray-500">Expires in {Math.ceil((new Date(inv.expiresAt).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24))} days</span>
                                         </div>
                                         <button 

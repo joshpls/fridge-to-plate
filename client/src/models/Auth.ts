@@ -22,6 +22,6 @@ export interface AuthContextType {
     canAddIngredients: boolean;
     login: (token: string, userData: User) => void;
     logout: () => void;
-    switchHousehold: (id: string) => Promise<void>;
+    switchHousehold: (id: string) => Promise<boolean>;
     loading: boolean;
 }

@@ -1,4 +1,5 @@
 import { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
+import { toast } from 'react-hot-toast';
 import { API_BASE } from '../utils/apiConfig';
 import { fetchWithAuth } from '../utils/apiClient';
 import type { AuthContextType, User } from '../models/Auth';
@@ -15,32 +16,33 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         setUser(prev => prev ? { ...prev, ...newData } : null);
     };
 
-    const switchHousehold = async (newHouseholdId: string) => {
-        if (!user) return;
-        
+    const switchHousehold = async (newHouseholdId: string): Promise<boolean> => {
+        if (!user) return false;
+
         try {
-            // Optimistic UI update
-            updateUserParams({ activeHouseholdId: newHouseholdId });
-            
-            // Sync with backend so the next API calls hit the right DB rows
+            // PATCH FIRST, then update state: effects keyed on activeHouseholdId
+            // must only refetch AFTER the server has committed the new household,
+            // otherwise they re-run against stale DB rows (manual-test issue #1).
             const response = await fetchWithAuth(`${API_BASE}/auth/profile`, {
                 method: 'PATCH',
                 body: JSON.stringify({ activeHouseholdId: newHouseholdId })
             });
-            
+
             if (!response.ok) {
                 throw new Error("Failed to switch household on the server.");
             }
 
+            // Server confirmed: safe to flip client state now.
+            updateUserParams({ activeHouseholdId: newHouseholdId });
+
             storageService.cache.clearPantry()
             // Note: If you add React Query later, you would call queryClient.invalidateQueries() here 
             // to automatically refetch the pantry and recipes for the new household.
+            return true;
         } catch (error) {
             console.error(error);
-            // Revert on failure
-            if (user.activeHouseholdId) {
-                updateUserParams({ activeHouseholdId: user.activeHouseholdId });
-            }
+            toast.error("Failed to switch household");
+            return false;
         }
     };
 

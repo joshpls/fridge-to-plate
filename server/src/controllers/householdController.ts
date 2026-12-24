@@ -14,6 +14,13 @@ export const getHousehold = async (req: AuthRequest, res: Response) => {
     }
 };
 
+export const getMyHouseholds = async (req: AuthRequest, res: Response) => {
+    try {
+        const households = await householdService.getMyHouseholds(req.user!.id);
+        return sendSuccess(res, households, "Households retrieved successfully");
+    } catch (err: any) { return sendError(res, err.message, 500); }
+};
+
 export const toggleMemberRole = async (req: AuthRequest, res: Response) => {
     try {
         const { targetUserId } = req.body;

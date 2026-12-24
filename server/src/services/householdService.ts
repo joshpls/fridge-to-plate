@@ -1,6 +1,9 @@
 import { prisma } from '../config/db.js';
 import crypto from 'crypto';
 
+// Product constraint: a household holds at most this many members.
+export const MAX_HOUSEHOLD_SIZE = 6;
+
 // --- Safe Removal & Ownership Transfer ---
 const safelyRemoveUserFromHousehold = async (tx: any, userId: string, householdId: string) => {
     const memberRecord = await tx.householdMember.findUnique({
@@ -72,6 +75,14 @@ export const getHouseholdDetails = async (householdId: string) => {
     });
 };
 
+export const getMyHouseholds = async (userId: string) => {
+    return await prisma.householdMember.findMany({
+        where: { userId },
+        include: { household: { select: { id: true, name: true } } },
+        orderBy: { joinedAt: 'asc' }
+    });
+};
+
 export const toggleMemberRole = async (ownerId: string, householdId: string, targetUserId: string) => {
     return await prisma.$transaction(async (tx) => {
         // Verify the requester is the OWNER of this household
@@ -102,9 +113,12 @@ export const toggleMemberRole = async (ownerId: string, householdId: string, tar
 };
 
 export const createInvite = async (householdId: string, email: string) => {
-    if (!email) throw new Error("An email address is required to send an invitation.");
+    if (!email || !email.trim()) throw new Error("An email address is required to send an invitation.");
 
-    const existingUser = await prisma.user.findUnique({ where: { email } });
+    // Normalize on write so lookups and storage are consistent regardless of input casing
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const existingUser = await prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (existingUser) {
         const isMember = await prisma.householdMember.findUnique({
             where: { userId_householdId: { userId: existingUser.id, householdId } }
@@ -112,9 +126,20 @@ export const createInvite = async (householdId: string, email: string) => {
         if (isMember) throw new Error("User is already in this household.");
     }
 
-    // Deduplication check
+    // Capacity guard: block new invites once the household is full
+    const memberCount = await prisma.householdMember.count({ where: { householdId } });
+    if (memberCount >= MAX_HOUSEHOLD_SIZE) {
+        throw new Error(`This household is full (maximum ${MAX_HOUSEHOLD_SIZE} members).`);
+    }
+
+    // Deduplication check (case-insensitive so legacy mixed-case invites are still caught)
     const existingInvite = await prisma.householdInvite.findFirst({
-        where: { householdId, email, status: 'PENDING', expiresAt: { gt: new Date() } }
+        where: {
+            householdId,
+            email: { equals: normalizedEmail, mode: 'insensitive' },
+            status: 'PENDING',
+            expiresAt: { gt: new Date() }
+        }
     });
     if (existingInvite) return existingInvite; 
 
@@ -124,7 +149,7 @@ export const createInvite = async (householdId: string, email: string) => {
 
     // Save with the mandatory email
     const invite = await prisma.householdInvite.create({
-        data: { householdId, email, token, expiresAt, status: 'PENDING' }
+        data: { householdId, email: normalizedEmail, token, expiresAt, status: 'PENDING' }
     });
 
     return invite;
@@ -141,13 +166,35 @@ export const acceptInvite = async (userId: string, token: string) => {
         const user = await tx.user.findUnique({ where: { id: userId } });
         if (!user) throw new Error("User not found.");
 
-        // Verify the logged-in user matches the invited email
+        // Verify the logged-in user matches the invited email (case-insensitive)
         if (user.email.toLowerCase() !== invite.email.toLowerCase()) {
             throw new Error(`This invitation was sent to ${invite.email}. Please log in with that account.`);
         }
 
-        if (user.activeHouseholdId) {
-            await safelyRemoveUserFromHousehold(tx, userId, user.activeHouseholdId);
+        // Joining is additive: the user keeps existing household memberships and content.
+        // If they are already a member of the invited household, just consume the invite and switch to it.
+        const existingMembership = await tx.householdMember.findUnique({
+            where: { userId_householdId: { userId, householdId: invite.householdId } }
+        });
+
+        if (existingMembership) {
+            await tx.householdInvite.update({
+                where: { id: invite.id },
+                data: { status: 'ACCEPTED' }
+            });
+
+            await tx.user.update({
+                where: { id: userId },
+                data: { activeHouseholdId: invite.householdId }
+            });
+
+            return { householdId: invite.householdId };
+        }
+
+        // Capacity guard: joining adds a member, so block when the household is full
+        const memberCount = await tx.householdMember.count({ where: { householdId: invite.householdId } });
+        if (memberCount >= MAX_HOUSEHOLD_SIZE) {
+            throw new Error(`This household is full (maximum ${MAX_HOUSEHOLD_SIZE} members).`);
         }
 
         await tx.householdMember.create({
@@ -163,8 +210,6 @@ export const acceptInvite = async (userId: string, token: string) => {
             where: { id: userId },
             data: { activeHouseholdId: invite.householdId }
         });
-
-        await migrateUserContent(tx, userId, invite.householdId);
 
         return { householdId: invite.householdId };
     });
@@ -242,14 +287,15 @@ export const removeMember = async (adminId: string, householdId: string, targetU
 
 export const getUserInboundInvites = async (email: string) => {
     return await prisma.householdInvite.findMany({
-        where: { email, status: 'PENDING', expiresAt: { gt: new Date() } },
+        // Case-insensitive so legacy mixed-case pending invites still show up
+        where: { email: { equals: email, mode: 'insensitive' }, status: 'PENDING', expiresAt: { gt: new Date() } },
         include: { household: { select: { name: true } } }
     });
 };
 
 export const rejectInvite = async (inviteId: string, email: string) => {
     const invite = await prisma.householdInvite.findUnique({ where: { id: inviteId } });
-    if (!invite || invite.email !== email) throw new Error("Unauthorized");
+    if (!invite || invite.email.toLowerCase() !== email.toLowerCase()) throw new Error("Unauthorized");
 
     return await prisma.householdInvite.update({
         where: { id: inviteId },

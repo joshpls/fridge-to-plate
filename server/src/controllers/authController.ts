@@ -86,6 +86,16 @@ export const updateProfile = async (req: AuthRequest, res: Response) => {
         const userId = req.user!.id;
         const { firstName, lastName, alias, preferences, activeHouseholdId } = req.body;
 
+        // Guard: only allow switching to a household the user is actually a member of
+        if (activeHouseholdId) {
+            const membership = await prisma.householdMember.findUnique({
+                where: { userId_householdId: { userId, householdId: activeHouseholdId } }
+            });
+            if (!membership) {
+                return res.status(400).json({ status: 'error', message: 'You are not a member of that household.' });
+            }
+        }
+
         const updatedUser = await prisma.user.update({
             where: { id: userId },
             data: { 

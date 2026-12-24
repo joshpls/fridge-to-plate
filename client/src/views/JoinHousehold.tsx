@@ -7,7 +7,7 @@ import { fetchWithAuth } from '../utils/apiClient';
 export const JoinHousehold = () => {
     const { token } = useParams<{ token: string }>();
     const navigate = useNavigate();
-    const { user, switchHousehold } = useAuth();
+    const { user, switchHousehold, loading } = useAuth();
     
     const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
     const [message, setMessage] = useState('Joining household...');
@@ -17,6 +17,9 @@ export const JoinHousehold = () => {
 
     useEffect(() => {
         const join = async () => {
+            // Defense-in-depth: wait for auth to resolve before deciding.
+            if (loading) return;
+
             if (!user) {
                 // Allows brand new users to create an account, then routes them right back here!
                 const encodedReturnUrl = encodeURIComponent(`/join/${token}`);
@@ -42,7 +45,7 @@ export const JoinHousehold = () => {
                     if (data.data?.householdId) {
                         await switchHousehold(data.data.householdId);
                     }
-                    setTimeout(() => navigate('/pantry'), 2000);
+                    setTimeout(() => navigate('/household'), 2000);
                 } else {
                     setStatus('error');
                     setMessage(data.message || 'Failed to join household.');
@@ -54,7 +57,7 @@ export const JoinHousehold = () => {
         };
 
         if (token) join();
-    }, [token, user, navigate, switchHousehold]);
+    }, [token, user, loading, navigate, switchHousehold]);
 
     return (
         <div className="flex items-center justify-center min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -71,7 +74,7 @@ export const JoinHousehold = () => {
                 {status === 'success' && (
                     <div className="text-green-600 dark:text-green-400 font-medium">
                         <p>{message}</p>
-                        <p className="text-sm mt-2 text-gray-500">Redirecting to your new pantry...</p>
+                        <p className="text-sm mt-2 text-gray-500">Redirecting to your household...</p>
                     </div>
                 )}
 

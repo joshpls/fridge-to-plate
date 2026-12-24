@@ -2,7 +2,6 @@ import React, { useEffect, useState, useRef, useLayoutEffect } from 'react';
 import { useInView } from 'react-intersection-observer';
 import RecipeCard from '../components/recipes/RecipeCard';
 import { RecipeModal } from '../components/recipes/RecipeModal';
-import FloatingAddButton from '../components/recipes/FloatingAddButton';
 import { FilterBar } from '../components/recipes/FilterBar';
 import { taxonomyService } from '../services/taxonomyService';
 import { API_BASE } from '../utils/apiConfig';
@@ -298,8 +297,6 @@ const Discovery: React.FC = () => {
             )}
 
             {selectedRecipe && <RecipeModal recipe={selectedRecipe} showStaples={filters.showStaples} onClose={handleCloseModal} />}
-            
-            {!selectedRecipe && <FloatingAddButton />}
         </div>
     );
 };
