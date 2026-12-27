@@ -15,7 +15,9 @@ import path from 'path';
 
 const app = express();
 app.set('trust proxy', 1);
-const PORT = 5000;
+const PORT = Number(process.env.PORT || 5000);
+const HOST = process.env.HOST || '127.0.0.1';
+const clientDistDir = path.resolve(process.cwd(), '../client/dist');
 
 app.use(cors({
     origin: process.env.CLIENT_URL ? process.env.CLIENT_URL.split(',') : [],
@@ -39,14 +41,14 @@ app.use('/api/admin', adminRoutes);
 app.use('/uploads', express.static(path.join(process.cwd(), 'public/uploads')));
 
 // This serves the CSS, JS, and images compiled by Vite
-app.use(express.static(path.join(process.cwd(), 'public')));
+app.use(express.static(clientDistDir));
 
 app.get(/.*/, (req, res, next) => {
     if (req.path.startsWith('/api') || req.path.startsWith('/uploads')) {
         return next();
     }
     // Otherwise, serve the React app
-    res.sendFile(path.join(process.cwd(), 'public', 'index.html'));
+    res.sendFile(path.join(clientDistDir, 'index.html'));
 });
 
 app.use(errorHandler);
@@ -59,8 +61,8 @@ app.use(errorHandler);
     client.release();
     console.log("✅ Database and Server are ready!");
     
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`🚀 Running at http://localhost:${PORT}`);
+    app.listen(PORT, HOST, () => {
+      console.log(`🚀 Running at http://${HOST}:${PORT}`);
     });
   } catch (err) {
     console.error("❌ Startup failed:", err);

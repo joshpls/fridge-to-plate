@@ -7,7 +7,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "build": "prisma generate && tsc",
-    "start": "NODE_ENV=production node dist/index.js",
+    "start": "NODE_ENV=production node dist/src/index.js",
     "prisma:studio": "prisma studio",
     "audit:uploads": "npx tsx src/scripts/auditUploads.ts"
   },
@@ -48,5 +48,12 @@
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
+  },
+  "allowScripts": {
+    "@prisma/engines@7.6.0": true,
+    "bcrypt@6.0.0": true,
+    "esbuild@0.27.7": true,
+    "prisma@7.6.0": true,
+    "sharp@0.34.5": true
   }
 }
