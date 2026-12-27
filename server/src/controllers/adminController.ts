@@ -3,7 +3,7 @@ import type { Request, Response } from 'express';
 import { prisma } from '../config/db.js';
 import type { AuthRequest } from '../middleware/authMiddleware.js'; // Use .js extension
 import { sendSuccess, sendError } from '../utils/responseHandler.js';
-import { deleteLocalFile } from './uploadController.js';
+import { deleteLocalFile } from '../services/imageService.js';
 
 export const getSystemStats = async (req: AuthRequest, res: Response) => {
     try {
@@ -657,7 +657,8 @@ export const getAllComments = async (req: AuthRequest, res: Response) => {
                 where: whereClause,
                 include: {
                     user: { select: { id: true, email: true, alias: true } },
-                    recipe: { select: { id: true, name: true, slug: true } }
+                    recipe: { select: { id: true, name: true, slug: true } },
+                    images: { orderBy: { order: 'asc' } }
                 },
                 orderBy: { [sortBy]: sortOrder },
                 skip,
@@ -678,7 +679,13 @@ export const getAllComments = async (req: AuthRequest, res: Response) => {
 export const deleteComment = async (req: Request, res: Response) => {
     try {
         const id = req.params.id as string;
+        const comment = await prisma.comment.findUnique({
+            where: { id },
+            include: { images: true }
+        });
         await prisma.comment.delete({ where: { id } });
+        // Remove the review's photos from disk (nested reviews/{id}/ paths).
+        await Promise.all((comment?.images || []).map((image: any) => deleteLocalFile(image.url)));
         res.status(200).json({ status: 'success', message: "Comment deleted" });
     } catch (error) {
         res.status(500).json({ status: 'error', message: "Failed to delete comment" });

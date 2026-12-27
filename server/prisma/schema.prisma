@@ -298,7 +298,19 @@ model Comment {
   recipeId  String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   recipe    Recipe   @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+  images    CommentImage[]
   createdAt DateTime @default(now())
+}
+
+model CommentImage {
+  id        String   @id @default(uuid())
+  commentId String
+  comment   Comment  @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  url       String
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([commentId])
 }
 
 model Modifier {

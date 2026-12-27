@@ -3,7 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { toast } from 'react-hot-toast';
 import { Trash2, ExternalLink, Search, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { API_BASE } from '../../utils/apiConfig';
+import { API_BASE, getNetworkImageUrl } from '../../utils/apiConfig';
 import { fetchWithAuth } from '../../utils/apiClient';
 import { useConfirm } from '../../context/ConfirmContext';
 
@@ -113,12 +113,13 @@ export const CommentsTab = () => {
                                 <th className="p-4 hover:text-orange-500 transition-colors" onClick={() => handleSort('rating')}>
                                     Rating {sortBy === 'rating' && (sortOrder === 'asc' ? '↑' : '↓')}
                                 </th>
+                                <th className="p-4">Photos</th>
                                 <th className="p-4 text-right">Actions</th>
                             </tr>
                         </thead>
                         <tbody className="text-sm">
                             {loading ? (
-                                <tr><td colSpan={5} className="p-8 text-center text-gray-400 font-bold animate-pulse">Loading comments...</td></tr>
+                                <tr><td colSpan={6} className="p-8 text-center text-gray-400 font-bold animate-pulse">Loading comments...</td></tr>
                             ) : comments.length > 0 ? (
                                 comments.map((comment) => (
                                     <tr key={comment.id} className="border-b border-gray-50 hover:bg-gray-50 dark:bg-gray-800/50 transition-colors">
@@ -137,6 +138,24 @@ export const CommentsTab = () => {
                                             {comment.rating && <span className="text-yellow-400 mr-1">★{comment.rating}</span>}
                                             {comment.content}
                                         </td>
+                                        <td className="p-4">
+                                            {Array.isArray(comment.images) && comment.images.length > 0 ? (
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {comment.images.slice(0, 3).map((img: any, idx: number) => (
+                                                        <a key={img.id ?? idx} href={getNetworkImageUrl(img.url)} target="_blank" rel="noreferrer" title="View full photo" className="w-10 h-10 rounded-lg overflow-hidden border border-gray-200 dark:border-gray-800 hover:border-orange-500 transition-colors">
+                                                            <img src={getNetworkImageUrl(img.url)} alt={`Review photo ${idx + 1}`} className="w-full h-full object-cover" loading="lazy" />
+                                                        </a>
+                                                    ))}
+                                                    {comment.images.length > 3 && (
+                                                        <span className="w-10 h-10 rounded-lg bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-[10px] font-black text-gray-500">
+                                                            +{comment.images.length - 3}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            ) : (
+                                                <span className="text-gray-300">—</span>
+                                            )}
+                                        </td>
                                         <td className="p-4 text-right">
                                             <button onClick={() => handleDelete(comment.id)} className="text-gray-400 hover:text-red-500 p-2">
                                                 <Trash2 size={18} />
@@ -145,7 +164,7 @@ export const CommentsTab = () => {
                                     </tr>
                                 ))
                             ) : (
-                                <tr><td colSpan={5} className="p-8 text-center text-gray-500 dark:text-gray-200 font-medium">No comments found.</td></tr>
+                                <tr><td colSpan={6} className="p-8 text-center text-gray-500 dark:text-gray-200 font-medium">No comments found.</td></tr>
                             )}
                         </tbody>
                     </table>

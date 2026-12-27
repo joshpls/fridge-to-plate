@@ -1,12 +1,7 @@
 import type { Request, Response } from 'express';
-import { sendSuccess, sendError } from '../utils/responseHandler.js';
-import sharp from 'sharp';
 import path from 'path';
-import crypto from 'crypto';
-import fs from 'fs/promises';
+import { compressAndSaveImage, deleteLocalFile } from '../services/imageService.js';
 import type { AuthRequest } from '../middleware/authMiddleware.js';
-
-const uploadBaseDir = path.join(process.cwd(), 'public/uploads');
 
 export const uploadImage = async (req: AuthRequest, res: Response) => {
     try {
@@ -18,45 +13,15 @@ export const uploadImage = async (req: AuthRequest, res: Response) => {
         const now = new Date();
         const year = now.getFullYear().toString();
         const month = (now.getMonth() + 1).toString().padStart(2, '0');
-        
+
         const subDir = path.join('recipes', year, month);
-        const fullSubDir = path.join(uploadBaseDir, subDir);
-        
-        await fs.mkdir(fullSubDir, { recursive: true });
+        const { url } = await compressAndSaveImage(req.file.buffer, subDir);
 
-        // Generate a random filename with a .webp extension
-        const randomName = crypto.randomBytes(16).toString('hex');
-        const filename = `${randomName}.webp`;
-        const outputPath = path.join(fullSubDir, filename);
-
-        // Compress and resize using Sharp
-        await sharp(req.file.buffer)
-            .resize({ 
-                width: 1200, 
-                height: 1200, 
-                fit: 'inside',
-                withoutEnlargement: true 
-            })
-            .webp({ quality: 80 })
-            .toFile(outputPath);
-
-        const fileUrl = `/uploads/${subDir}/${filename}`.replace(/\\/g, '/'); 
-        return res.status(200).json({ status: 'success', imageUrl: fileUrl });
+        return res.status(200).json({ status: 'success', imageUrl: url });
 
     } catch (error) {
         console.error('Image processing error:', error);
         return res.status(500).json({ status: 'error', message: 'Failed to process image' });
-    }
-};
-
-export const deleteLocalFile = async (imageUrl?: string | null) => {
-    if (!imageUrl || !imageUrl.startsWith('/uploads/')) return;
-    try {
-        const relativePath = imageUrl.replace(/^\/uploads\//, '');
-        const filePath = path.join(uploadBaseDir, relativePath);
-        await fs.unlink(filePath);
-    } catch (err: any) {
-        if (err.code !== 'ENOENT') console.error('Failed to delete recipe image:', err);
     }
 };
 
@@ -77,3 +42,6 @@ export const deleteImage = async (req: AuthRequest, res: Response) => {
         return res.status(500).json({ status: 'error', message: 'Failed to delete image' });
     }
 };
+
+// Re-exported for backwards compatibility (existing imports reference it here)
+export { deleteLocalFile };

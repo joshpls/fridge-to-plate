@@ -17,7 +17,7 @@ const recipeIncludes = (userId: string) => ({
     include: { ingredient: true, unit: true, modifier: true }
   },
   comments: {
-    include: { user: userProfileSelect },
+    include: { user: userProfileSelect, images: { orderBy: { order: 'asc' as const } } },
     orderBy: { createdAt: 'desc' as const }
   }
 });
@@ -33,7 +33,7 @@ const fallbackIncludes = {
         include: { ingredient: true, unit: true, modifier: true }
     },
     comments: {
-        include: { user: userProfileSelect },
+        include: { user: userProfileSelect, images: { orderBy: { order: 'asc' as const } } },
         orderBy: { createdAt: 'desc' as const }
     }
 };
@@ -308,7 +308,7 @@ export const getRecipeBySlug = async (slug: string, userId?: string, activeHouse
         ingredients: { orderBy: { order: 'asc' }, include: { ingredient: true, unit: true, modifier: true } },
         category: true, subcategory: true, tags: true, author: userProfileSelect,
         images: { orderBy: { order: 'asc' } },
-        comments: { include: { user: userProfileSelect }, orderBy: { createdAt: 'desc' } },
+        comments: { include: { user: userProfileSelect, images: { orderBy: { order: 'asc' as const } } }, orderBy: { createdAt: 'desc' } },
         favorites: { where: { userId } }
       }
     }),
