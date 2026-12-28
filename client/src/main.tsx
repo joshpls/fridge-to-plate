@@ -4,14 +4,17 @@ import { AuthProvider } from './context/AuthContext';
 import './index.css'
 import App from './App.tsx'
 import { ConfirmProvider } from './context/ConfirmContext.tsx';
+import { PwaProvider } from './context/PwaContext.tsx';
 
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AuthProvider>
-      <ConfirmProvider>
-        <App />
-      </ConfirmProvider>
+      <PwaProvider>
+        <ConfirmProvider>
+          <App />
+        </ConfirmProvider>
+      </PwaProvider>
     </AuthProvider>
   </StrictMode>,
 )
