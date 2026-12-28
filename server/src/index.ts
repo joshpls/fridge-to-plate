@@ -9,6 +9,7 @@ import authRoutes from './routes/authRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import householdRoutes from './routes/householdRoutes.js';
 import discoveryRoutes from './routes/discoveryRoutes.js';
+import shoppingListRoutes from './routes/shoppingListRoutes.js';
 import { tokenBucketLimiter } from './middleware/rateLimiter.js';
 import cookieParser from 'cookie-parser';
 import { existsSync } from 'fs';
@@ -41,6 +42,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/discovery', discoveryRoutes)
 app.use('/api/pantry', pantryRoutes);
 app.use('/api/household', householdRoutes)
+app.use('/api/shopping', shoppingListRoutes);
 app.use('/api/recipes', recipeRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/admin', adminRoutes);

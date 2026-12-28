@@ -11,7 +11,9 @@ vi.mock('../../config/db.js', () => ({
     householdMember: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), count: vi.fn() },
     householdInvite: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     recipe: { updateMany: vi.fn() },
-    favorite: { updateMany: vi.fn() }
+    householdActivity: { create: vi.fn(), findMany: vi.fn() },
+    ingredient: { findUnique: vi.fn() },
+    householdStaple: { findUnique: vi.fn(), create: vi.fn(), delete: vi.fn() }
   }
 }));
 
@@ -98,7 +100,6 @@ describe('Household Service', () => {
       await householdService.acceptInvite('user-1', 'tok-123');
 
       expect(prisma.recipe.updateMany).not.toHaveBeenCalled();
-      expect(prisma.favorite.updateMany).not.toHaveBeenCalled();
     });
 
     it('matches the invited email case-insensitively', async () => {
@@ -212,6 +213,38 @@ describe('Household Service', () => {
       expect(result).toEqual({ householdId: 'house-new' });
       expect(prisma.householdMember.count).not.toHaveBeenCalled();
     });
+
+    it('logs MEMBER_JOINED for a new membership', async () => {
+      vi.mocked(prisma.householdInvite.findUnique).mockResolvedValue(mockInvite() as any);
+      vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUser() as any);
+      vi.mocked(prisma.householdMember.findUnique).mockResolvedValue(null);
+      vi.mocked(prisma.householdMember.count).mockResolvedValue(5);
+      vi.mocked(prisma.householdMember.create).mockResolvedValue({} as any);
+      vi.mocked(prisma.householdInvite.update).mockResolvedValue({} as any);
+      vi.mocked(prisma.user.update).mockResolvedValue({} as any);
+
+      await householdService.acceptInvite('user-1', 'tok-123');
+
+      expect(prisma.householdActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          householdId: 'house-new',
+          actorId: 'user-1',
+          type: 'MEMBER_JOINED'
+        })
+      });
+    });
+
+    it('does not log MEMBER_JOINED when re-consuming an invite for an existing member', async () => {
+      vi.mocked(prisma.householdInvite.findUnique).mockResolvedValue(mockInvite() as any);
+      vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUser() as any);
+      vi.mocked(prisma.householdMember.findUnique).mockResolvedValue({ id: 'mem-1' } as any);
+      vi.mocked(prisma.householdInvite.update).mockResolvedValue({} as any);
+      vi.mocked(prisma.user.update).mockResolvedValue({} as any);
+
+      await householdService.acceptInvite('user-1', 'tok-123');
+
+      expect(prisma.householdActivity.create).not.toHaveBeenCalled();
+    });
   });
 
   describe('createInvite', () => {
@@ -220,7 +253,7 @@ describe('Household Service', () => {
       vi.mocked(prisma.householdInvite.findFirst).mockResolvedValue(null);
       vi.mocked(prisma.householdInvite.create).mockResolvedValue({ id: 'inv-1' } as any);
 
-      await householdService.createInvite('house-1', '  Bob@Example.COM ');
+      await householdService.createInvite('house-1', '  Bob@Example.COM ', 'user-1');
 
       expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { email: 'bob@example.com' } });
       expect(prisma.householdInvite.create).toHaveBeenCalledWith({
@@ -232,7 +265,7 @@ describe('Household Service', () => {
       vi.mocked(prisma.user.findUnique).mockResolvedValue({ id: 'user-1', email: 'bob@example.com' } as any);
       vi.mocked(prisma.householdMember.findUnique).mockResolvedValue({ id: 'mem-1' } as any);
 
-      await expect(householdService.createInvite('house-1', 'bob@example.com'))
+      await expect(householdService.createInvite('house-1', 'bob@example.com', 'user-1'))
         .rejects.toThrow('already in this household');
     });
 
@@ -241,7 +274,7 @@ describe('Household Service', () => {
       const existing = mockInvite({ id: 'inv-old', email: 'bob@example.com', expiresAt: futureDate() });
       vi.mocked(prisma.householdInvite.findFirst).mockResolvedValue(existing as any);
 
-      const result = await householdService.createInvite('house-1', 'Bob@Example.com');
+      const result = await householdService.createInvite('house-1', 'Bob@Example.com', 'user-1');
 
       expect(result).toEqual(existing);
       expect(prisma.householdInvite.findFirst).toHaveBeenCalledWith({
@@ -255,9 +288,9 @@ describe('Household Service', () => {
     });
 
     it('throws when the email is missing or blank', async () => {
-      await expect(householdService.createInvite('house-1', ''))
+      await expect(householdService.createInvite('house-1', '', 'user-1'))
         .rejects.toThrow('email address is required');
-      await expect(householdService.createInvite('house-1', '   '))
+      await expect(householdService.createInvite('house-1', '   ', 'user-1'))
         .rejects.toThrow('email address is required');
     });
 
@@ -265,7 +298,7 @@ describe('Household Service', () => {
       vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
       vi.mocked(prisma.householdMember.count).mockResolvedValue(6);
 
-      await expect(householdService.createInvite('house-1', 'bob@example.com'))
+      await expect(householdService.createInvite('house-1', 'bob@example.com', 'user-1'))
         .rejects.toThrow('household is full');
       expect(prisma.householdInvite.create).not.toHaveBeenCalled();
     });
@@ -276,7 +309,7 @@ describe('Household Service', () => {
       vi.mocked(prisma.householdInvite.findFirst).mockResolvedValue(null);
       vi.mocked(prisma.householdInvite.create).mockResolvedValue({ id: 'inv-1' } as any);
 
-      await householdService.createInvite('house-1', 'bob@example.com');
+      await householdService.createInvite('house-1', 'bob@example.com', 'user-1');
 
       expect(prisma.householdInvite.create).toHaveBeenCalledTimes(1);
     });
@@ -286,11 +319,40 @@ describe('Household Service', () => {
       vi.mocked(prisma.householdInvite.findFirst).mockResolvedValue(null);
       vi.mocked(prisma.householdInvite.create).mockResolvedValue({ id: 'inv-1' } as any);
 
-      await householdService.createInvite('house-1', 'bob@example.com');
+      await householdService.createInvite('house-1', 'bob@example.com', 'user-1');
 
       const createCall = vi.mocked(prisma.householdInvite.create).mock.calls[0][0] as any;
       expect(createCall.data.token).toMatch(/^[a-f0-9]{64}$/);
       expect(createCall.data.expiresAt.getTime()).toBeGreaterThan(Date.now() + 6 * 24 * 60 * 60 * 1000);
+    });
+
+    it('logs INVITE_SENT with the normalized email when a new invite is created', async () => {
+      vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+      vi.mocked(prisma.householdInvite.findFirst).mockResolvedValue(null);
+      vi.mocked(prisma.householdInvite.create).mockResolvedValue({ id: 'inv-1' } as any);
+
+      await householdService.createInvite('house-1', '  Bob@Example.COM ', 'user-1');
+
+      expect(prisma.householdActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          householdId: 'house-1',
+          actorId: 'user-1',
+          type: 'INVITE_SENT',
+          metadata: { email: 'bob@example.com' }
+        })
+      });
+    });
+
+    it('does not log INVITE_SENT when an existing pending invite is returned', async () => {
+      vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+      const existing = mockInvite({ id: 'inv-old', email: 'bob@example.com', expiresAt: futureDate() });
+      vi.mocked(prisma.householdInvite.findFirst).mockResolvedValue(existing as any);
+
+      const result = await householdService.createInvite('house-1', 'bob@example.com', 'user-1');
+
+      expect(result).toEqual(existing);
+      expect(prisma.householdInvite.create).not.toHaveBeenCalled();
+      expect(prisma.householdActivity.create).not.toHaveBeenCalled();
     });
   });
 
@@ -366,8 +428,60 @@ describe('Household Service', () => {
     });
   });
 
+  describe('createHousehold', () => {
+    it('creates a household and an OWNER membership in a transaction and returns the household', async () => {
+      const created = { id: 'house-new', name: 'Beach House' };
+      vi.mocked(prisma.household.create).mockResolvedValue(created as any);
+      vi.mocked(prisma.householdMember.create).mockResolvedValue({} as any);
+
+      const result = await householdService.createHousehold('user-1', '  Beach House  ');
+
+      expect(prisma.household.create).toHaveBeenCalledWith({ data: { name: 'Beach House' } });
+      expect(prisma.householdMember.create).toHaveBeenCalledWith({
+        data: { userId: 'user-1', householdId: 'house-new', role: 'OWNER' }
+      });
+      expect(result).toEqual(created);
+    });
+
+    it('rejects blank or whitespace-only names', async () => {
+      await expect(householdService.createHousehold('user-1', '')).rejects.toThrow('Household name is required.');
+      await expect(householdService.createHousehold('user-1', '   ')).rejects.toThrow('Household name is required.');
+      expect(prisma.household.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects names longer than 60 characters', async () => {
+      await expect(householdService.createHousehold('user-1', 'a'.repeat(61))).rejects.toThrow('Household name must be 60 characters or fewer.');
+      expect(prisma.household.create).not.toHaveBeenCalled();
+    });
+
+    it('does not call user.update (no active-household side effect)', async () => {
+      vi.mocked(prisma.household.create).mockResolvedValue({ id: 'house-new', name: 'X' } as any);
+      vi.mocked(prisma.householdMember.create).mockResolvedValue({} as any);
+
+      await householdService.createHousehold('user-1', 'X');
+
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('logs HOUSEHOLD_CREATED with the trimmed name and creator as actor', async () => {
+      vi.mocked(prisma.household.create).mockResolvedValue({ id: 'house-new', name: 'Beach House' } as any);
+      vi.mocked(prisma.householdMember.create).mockResolvedValue({} as any);
+
+      await householdService.createHousehold('user-1', '  Beach House  ');
+
+      expect(prisma.householdActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          householdId: 'house-new',
+          actorId: 'user-1',
+          type: 'HOUSEHOLD_CREATED',
+          metadata: { name: 'Beach House' }
+        })
+      });
+    });
+  });
+
   describe('leaveHousehold (regression: content migration must survive the B2 change)', () => {
-    it('still migrates recipes and favorites to the fallback household', async () => {
+    it('still migrates recipes to the fallback household', async () => {
       vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUser({ activeHouseholdId: 'house-1' }) as any);
       vi.mocked(prisma.householdMember.count).mockResolvedValue(2);
       vi.mocked(prisma.householdMember.findUnique).mockResolvedValue({
@@ -378,17 +492,12 @@ describe('Household Service', () => {
       vi.mocked(prisma.householdMember.create).mockResolvedValue({} as any);
       vi.mocked(prisma.user.update).mockResolvedValue({} as any);
       vi.mocked(prisma.recipe.updateMany).mockResolvedValue({} as any);
-      vi.mocked(prisma.favorite.updateMany).mockResolvedValue({} as any);
 
       const result = await householdService.leaveHousehold('user-1', 'house-1');
 
       expect(result).toEqual({ newHouseholdId: 'house-fallback' });
       expect(prisma.recipe.updateMany).toHaveBeenCalledWith({
         where: { authorId: 'user-1' },
-        data: { householdId: 'house-fallback' }
-      });
-      expect(prisma.favorite.updateMany).toHaveBeenCalledWith({
-        where: { userId: 'user-1' },
         data: { householdId: 'house-fallback' }
       });
     });
@@ -399,6 +508,179 @@ describe('Household Service', () => {
 
       await expect(householdService.leaveHousehold('user-1', 'house-1'))
         .rejects.toThrow('only member');
+    });
+
+    it('logs MEMBER_LEFT with the leaving user as actor', async () => {
+      vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUser({ activeHouseholdId: 'house-1' }) as any);
+      vi.mocked(prisma.householdMember.count).mockResolvedValue(2);
+      vi.mocked(prisma.householdMember.findUnique).mockResolvedValue({
+        id: 'mem-1', userId: 'user-1', householdId: 'house-1', role: 'MEMBER'
+      } as any);
+      vi.mocked(prisma.householdMember.delete).mockResolvedValue({} as any);
+      vi.mocked(prisma.household.create).mockResolvedValue({ id: 'house-fallback' } as any);
+      vi.mocked(prisma.householdMember.create).mockResolvedValue({} as any);
+      vi.mocked(prisma.user.update).mockResolvedValue({} as any);
+      vi.mocked(prisma.recipe.updateMany).mockResolvedValue({} as any);
+
+      await householdService.leaveHousehold('user-1', 'house-1');
+
+      expect(prisma.householdActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          householdId: 'house-1',
+          actorId: 'user-1',
+          type: 'MEMBER_LEFT'
+        })
+      });
+    });
+  });
+
+  describe('toggleMemberRole', () => {
+    it('toggles MEMBER to ADMIN and logs ROLE_CHANGED with target metadata', async () => {
+      vi.mocked(prisma.householdMember.findUnique)
+        .mockResolvedValueOnce({ id: 'mem-owner', role: 'OWNER' } as any)
+        .mockResolvedValueOnce({
+          id: 'mem-target', userId: 'user-2', householdId: 'house-1', role: 'MEMBER',
+          user: { id: 'user-2', alias: 'bobby', firstName: 'Bob', email: 'bob@example.com' }
+        } as any);
+      vi.mocked(prisma.householdMember.update).mockResolvedValue({} as any);
+
+      const result = await householdService.toggleMemberRole('user-1', 'house-1', 'user-2');
+
+      expect(result).toBe(true);
+      expect(prisma.householdMember.update).toHaveBeenCalledWith({
+        where: { userId_householdId: { userId: 'user-2', householdId: 'house-1' } },
+        data: { role: 'ADMIN' }
+      });
+      expect(prisma.householdActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          householdId: 'house-1',
+          actorId: 'user-1',
+          type: 'ROLE_CHANGED',
+          metadata: { targetUserId: 'user-2', targetName: 'bobby', role: 'ADMIN' }
+        })
+      });
+    });
+
+    it('throws when the target is the owner and logs nothing', async () => {
+      vi.mocked(prisma.householdMember.findUnique)
+        .mockResolvedValueOnce({ id: 'mem-owner', role: 'OWNER' } as any)
+        .mockResolvedValueOnce({ id: 'mem-target', role: 'OWNER' } as any);
+
+      await expect(householdService.toggleMemberRole('user-1', 'house-1', 'user-2'))
+        .rejects.toThrow('Cannot change the role of the household owner.');
+      expect(prisma.householdMember.update).not.toHaveBeenCalled();
+      expect(prisma.householdActivity.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('removeMember', () => {
+    it('removes the member, migrates content, and logs MEMBER_REMOVED', async () => {
+      vi.mocked(prisma.householdMember.findUnique)
+        .mockResolvedValueOnce({ id: 'mem-admin', role: 'OWNER' } as any)
+        .mockResolvedValueOnce({ id: 'mem-target', role: 'MEMBER' } as any);
+      vi.mocked(prisma.user.findUnique).mockResolvedValue({
+        id: 'user-2', alias: 'bobby', firstName: 'Bob', email: 'bob@example.com'
+      } as any);
+      vi.mocked(prisma.householdMember.delete).mockResolvedValue({} as any);
+      vi.mocked(prisma.household.create).mockResolvedValue({ id: 'house-fallback' } as any);
+      vi.mocked(prisma.householdMember.create).mockResolvedValue({} as any);
+      vi.mocked(prisma.user.update).mockResolvedValue({} as any);
+      vi.mocked(prisma.recipe.updateMany).mockResolvedValue({} as any);
+
+      const result = await householdService.removeMember('user-1', 'house-1', 'user-2');
+
+      expect(result).toBe(true);
+      expect(prisma.householdActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          householdId: 'house-1',
+          actorId: 'user-1',
+          type: 'MEMBER_REMOVED',
+          metadata: { targetUserId: 'user-2', targetName: 'bobby' }
+        })
+      });
+      expect(prisma.recipe.updateMany).toHaveBeenCalledWith({
+        where: { authorId: 'user-2' },
+        data: { householdId: 'house-fallback' }
+      });
+    });
+  });
+
+  describe('updateHouseholdName', () => {
+    it('renames the household and logs HOUSEHOLD_RENAMED', async () => {
+      vi.mocked(prisma.householdMember.findUnique).mockResolvedValue({ id: 'mem-1', role: 'OWNER' } as any);
+      vi.mocked(prisma.household.update).mockResolvedValue({ id: 'house-1', name: 'New Name' } as any);
+
+      await householdService.updateHouseholdName('house-1', 'user-1', 'New Name');
+
+      expect(prisma.household.update).toHaveBeenCalledWith({
+        where: { id: 'house-1' },
+        data: { name: 'New Name' }
+      });
+      expect(prisma.householdActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          householdId: 'house-1',
+          actorId: 'user-1',
+          type: 'HOUSEHOLD_RENAMED',
+          metadata: { name: 'New Name' }
+        })
+      });
+    });
+  });
+
+  describe('toggleHouseholdStaple', () => {
+    it('adds a staple and logs STAPLE_ADDED with the ingredient name', async () => {
+      vi.mocked(prisma.ingredient.findUnique).mockResolvedValue({ name: 'Milk' } as any);
+      vi.mocked(prisma.householdStaple.findUnique).mockResolvedValue(null);
+      vi.mocked(prisma.householdStaple.create).mockResolvedValue({} as any);
+
+      const result = await householdService.toggleHouseholdStaple('house-1', 'ing-1', 'user-1');
+
+      expect(result).toEqual({ added: true });
+      expect(prisma.householdStaple.create).toHaveBeenCalledWith({
+        data: { householdId: 'house-1', ingredientId: 'ing-1' }
+      });
+      expect(prisma.householdActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          householdId: 'house-1',
+          actorId: 'user-1',
+          type: 'STAPLE_ADDED',
+          metadata: { ingredientId: 'ing-1', ingredientName: 'Milk' }
+        })
+      });
+    });
+
+    it('removes an existing staple and logs STAPLE_REMOVED', async () => {
+      vi.mocked(prisma.ingredient.findUnique).mockResolvedValue({ name: 'Milk' } as any);
+      vi.mocked(prisma.householdStaple.findUnique).mockResolvedValue({ id: 'staple-1' } as any);
+      vi.mocked(prisma.householdStaple.delete).mockResolvedValue({} as any);
+
+      const result = await householdService.toggleHouseholdStaple('house-1', 'ing-1', 'user-1');
+
+      expect(result).toEqual({ added: false });
+      expect(prisma.householdStaple.delete).toHaveBeenCalledWith({ where: { id: 'staple-1' } });
+      expect(prisma.householdActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          householdId: 'house-1',
+          actorId: 'user-1',
+          type: 'STAPLE_REMOVED',
+          metadata: { ingredientId: 'ing-1', ingredientName: 'Milk' }
+        })
+      });
+    });
+
+    it('falls back to a generic ingredient name when the lookup returns nothing', async () => {
+      vi.mocked(prisma.ingredient.findUnique).mockResolvedValue(null);
+      vi.mocked(prisma.householdStaple.findUnique).mockResolvedValue(null);
+      vi.mocked(prisma.householdStaple.create).mockResolvedValue({} as any);
+
+      await householdService.toggleHouseholdStaple('house-1', 'ing-1', 'user-1');
+
+      expect(prisma.householdActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          type: 'STAPLE_ADDED',
+          metadata: { ingredientId: 'ing-1', ingredientName: 'Ingredient' }
+        })
+      });
     });
   });
 });

@@ -36,6 +36,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             updateUserParams({ activeHouseholdId: newHouseholdId });
 
             storageService.cache.clearPantry()
+            window.dispatchEvent(new Event('shoppingListUpdated'));
             // Note: If you add React Query later, you would call queryClient.invalidateQueries() here 
             // to automatically refetch the pantry and recipes for the new household.
             return true;

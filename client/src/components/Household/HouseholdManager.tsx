@@ -2,7 +2,53 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { fetchWithAuth } from '../../utils/apiClient';
 import { API_BASE } from '../../utils/apiConfig';
+import { getDisplayName } from '../../utils/userUtils';
 import { toast } from 'react-hot-toast';
+
+const formatActivity = (entry: any): string => {
+    const actor = entry.actor ? getDisplayName(entry.actor) : 'Someone';
+    const meta = entry.metadata || {};
+    switch (entry.type) {
+        case 'HOUSEHOLD_CREATED':
+            return `${actor} created the household${meta.name ? ` "${meta.name}"` : ''}`;
+        case 'HOUSEHOLD_RENAMED':
+            return `${actor} renamed the household${meta.name ? ` to "${meta.name}"` : ''}`;
+        case 'MEMBER_JOINED':
+            return `${actor} joined the household`;
+        case 'MEMBER_LEFT':
+            return `${actor} left the household`;
+        case 'MEMBER_REMOVED':
+            return `${actor} removed ${meta.targetName || 'a member'}`;
+        case 'ROLE_CHANGED':
+            return `${actor} changed ${meta.targetName || 'a member'}'s role to ${meta.role || 'a new role'}`;
+        case 'INVITE_SENT':
+            return `${actor} invited ${meta.email || 'someone'}`;
+        case 'RECIPE_SHARED':
+            return `${actor} shared "${meta.recipeName || 'a recipe'}" with the household`;
+        case 'RECIPE_PRIVATE':
+            return `${actor} made "${meta.recipeName || 'a recipe'}" private`;
+        case 'STAPLE_ADDED':
+            return `${actor} added ${meta.ingredientName || 'an ingredient'} to household staples`;
+        case 'STAPLE_REMOVED':
+            return `${actor} removed ${meta.ingredientName || 'an ingredient'} from household staples`;
+        default:
+            return `${actor} updated the household`;
+    }
+};
+
+const formatRelativeTime = (iso: string): string => {
+    const then = new Date(iso).getTime();
+    if (Number.isNaN(then)) return '';
+    const diffMs = Date.now() - then;
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 1) return 'just now';
+    if (mins < 60) return `${mins}m ago`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return `${hours}h ago`;
+    const days = Math.floor(hours / 24);
+    if (days < 7) return `${days}d ago`;
+    return new Date(iso).toLocaleDateString();
+};
 
 interface HouseholdManagerProps {
     /** Hub's households-list refetch — keeps the switcher fresh after joins/leaves */
@@ -15,14 +61,18 @@ export const HouseholdManager = ({ onHouseholdsChanged }: HouseholdManagerProps)
     const [householdData, setHouseholdData] = useState<any>(null);
     const [myInvites, setMyInvites] = useState<any[]>([]);
     const [inviteLink, setInviteLink] = useState<string>("");
+    const [activity, setActivity] = useState<any[]>([]);
     
     const [inviteEmail, setInviteEmail] = useState('');
+    const [newHouseholdName, setNewHouseholdName] = useState('');
+    const [creatingHousehold, setCreatingHousehold] = useState(false);
 
     const fetchAllData = async () => {
         try {
-            const [hhRes, invRes] = await Promise.all([
+            const [hhRes, invRes, actRes] = await Promise.all([
                 fetchWithAuth(`${API_BASE}/household`),
-                fetchWithAuth(`${API_BASE}/household/invites/me`)
+                fetchWithAuth(`${API_BASE}/household/invites/me`),
+                fetchWithAuth(`${API_BASE}/household/activity?limit=20`)
             ]);
             
             if (hhRes.ok) {
@@ -32,6 +82,10 @@ export const HouseholdManager = ({ onHouseholdsChanged }: HouseholdManagerProps)
             if (invRes.ok) {
                 const invData = await invRes.json();
                 setMyInvites(invData.data);
+            }
+            if (actRes.ok) {
+                const actData = await actRes.json();
+                setActivity(actData.data || []);
             }
         } catch (err) { console.error(err); }
     };
@@ -131,8 +185,39 @@ export const HouseholdManager = ({ onHouseholdsChanged }: HouseholdManagerProps)
         } catch (err) { toast.error("Failed to reject"); }
     };
 
+    const handleCreateHousehold = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const name = newHouseholdName.trim();
+        if (!name) return toast.error('Enter a household name');
+
+        setCreatingHousehold(true);
+        try {
+            const res = await fetchWithAuth(`${API_BASE}/household`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name })
+            });
+            const result = await res.json();
+
+            if (!res.ok) {
+                toast.error(result.message || 'Failed to create household');
+                return;
+            }
+
+            const newId = result.data.id;
+            setNewHouseholdName('');
+            onHouseholdsChanged?.();
+            const switched = await switchHousehold(newId);
+            if (switched) toast.success(`Created ${result.data.name}`);
+        } catch (err) {
+            toast.error('Failed to create household');
+        } finally {
+            setCreatingHousehold(false);
+        }
+    };
+
     const handleLeave = async () => {
-        if (!confirm("Leave this household? Your pantry items, recipes, and favorites will be migrated to your new household.")) return;
+        if (!confirm("Leave this household? Your pantry items and recipes will be migrated to your new household.")) return;
         try {
             const res = await fetchWithAuth(`${API_BASE}/household/leave`, { method: 'POST' });
             const result = await res.json();
@@ -204,6 +289,50 @@ export const HouseholdManager = ({ onHouseholdsChanged }: HouseholdManagerProps)
                         </li>
                     ))}
                 </ul>
+            </div>
+
+            {/* CREATE HOUSEHOLD */}
+            <div className="bg-gray-50 dark:bg-gray-900 p-4 sm:p-5 rounded-xl border border-gray-100 dark:border-gray-800">
+                <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-1">Create a New Household</h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                    Start a fresh shared space for a different group. You'll be its owner and switched to it.
+                </p>
+                <form onSubmit={handleCreateHousehold} className="flex flex-col sm:flex-row gap-2 sm:gap-3">
+                    <input
+                        type="text"
+                        maxLength={60}
+                        value={newHouseholdName}
+                        onChange={(e) => setNewHouseholdName(e.target.value)}
+                        placeholder="Household name..."
+                        className="flex-1 p-3 text-sm border border-gray-200 dark:border-gray-700 rounded-xl dark:bg-gray-800 outline-none focus:border-orange-500"
+                    />
+                    <button
+                        type="submit"
+                        disabled={creatingHousehold}
+                        className="px-6 py-3 bg-gray-900 dark:bg-orange-500 text-white rounded-xl font-bold text-sm hover:opacity-90 transition disabled:opacity-50"
+                    >
+                        {creatingHousehold ? 'Creating...' : 'Create Household'}
+                    </button>
+                </form>
+            </div>
+
+            {/* RECENT ACTIVITY */}
+            <div>
+                <h3 className="text-xs sm:text-sm font-bold text-gray-400 uppercase tracking-widest mb-3">Recent Activity</h3>
+                {activity.length === 0 ? (
+                    <p className="text-sm text-gray-400 dark:text-gray-500 bg-white dark:bg-gray-900/50 border border-gray-100 dark:border-gray-800 rounded-xl p-4">
+                        No activity yet. Invites, joins, shared recipes, and staple changes will show up here.
+                    </p>
+                ) : (
+                    <ul className="space-y-2">
+                        {activity.map((entry: any) => (
+                            <li key={entry.id} className="flex items-start justify-between gap-3 p-3 border border-gray-100 dark:border-gray-800 rounded-xl bg-white dark:bg-gray-900/50">
+                                <span className="text-sm text-gray-700 dark:text-gray-300">{formatActivity(entry)}</span>
+                                <span className="text-[11px] font-bold text-gray-400 whitespace-nowrap shrink-0">{formatRelativeTime(entry.createdAt)}</span>
+                            </li>
+                        ))}
+                    </ul>
+                )}
             </div>
 
             {/* DANGER ZONE: LEAVE HOUSEHOLD */}

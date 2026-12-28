@@ -151,6 +151,7 @@ export const updateRecipe = async (req: AuthRequest, res: Response) => {
     const { id } = req.params;
     const userId = req.user!.id;
     const userRole = req.user!.role;
+    const activeHouseholdId = req.user!.activeHouseholdId;
     const recipeData = req.body;
 
     if (typeof id !== 'string') {
@@ -161,7 +162,7 @@ export const updateRecipe = async (req: AuthRequest, res: Response) => {
         where: { id }, select: { imageUrl: true } 
     });
 
-    const updatedRecipe = await recipeService.updateRecipe(id, userId, recipeData, userRole);
+    const updatedRecipe = await recipeService.updateRecipe(id, userId, recipeData, userRole, activeHouseholdId);
 
     if (existingRecipe?.imageUrl && existingRecipe.imageUrl !== recipeData.imageUrl) {
         await deleteLocalImage(existingRecipe.imageUrl);
@@ -175,6 +176,38 @@ export const updateRecipe = async (req: AuthRequest, res: Response) => {
   } catch (error: any) {
     console.error("Error updating recipe:", error);
     return res.status(500).json({ status: 'error', message: error.message });
+  }
+};
+
+export const updateRecipeVisibility = async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { visibility } = req.body || {};
+
+    if (typeof id !== 'string') {
+      return res.status(400).json({ status: 'error', message: 'Invalid recipe ID format' });
+    }
+
+    if (!['PRIVATE', 'HOUSEHOLD'].includes(visibility)) {
+      return res.status(400).json({ status: 'error', message: 'Visibility must be PRIVATE or HOUSEHOLD' });
+    }
+
+    const updated = await recipeService.updateRecipeVisibility(
+      id,
+      req.user!.id,
+      req.user!.role,
+      visibility,
+      req.user!.activeHouseholdId
+    );
+
+    return res.status(200).json({
+      status: 'success',
+      data: updated,
+      message: visibility === 'HOUSEHOLD' ? 'Recipe shared with household' : 'Recipe is now private'
+    });
+  } catch (error: any) {
+    const status = error.message === 'Unauthorized or Recipe not found.' ? 403 : 500;
+    return res.status(status).json({ status: 'error', message: error.message });
   }
 };
 
@@ -277,12 +310,11 @@ export const getRecipeDetail = async (req: Request, res: Response) => {
 export const handleToggleFavorite = async (req: AuthRequest, res: Response) => {
   const slug = req.params.slug as string;
   const userId = req.user!.id;
-  const activeHouseholdId = req.user!.activeHouseholdId;
 
   if (!slug) return res.status(400).json({ status: 'error', message: 'Missing recipe slug' });
 
   try {
-    const result = await recipeService.toggleRecipeFavorite(userId, activeHouseholdId, slug);
+    const result = await recipeService.toggleRecipeFavorite(userId, slug);
     res.status(200).json({ status: 'success', data: result });
   } catch (error: any) {
     const statusCode = error.message === 'Recipe not found' ? 404 : 500;

@@ -39,6 +39,7 @@ const RecipeDetail = () => {
     const { slug } = useParams<{ slug: string }>();
     const navigate = useNavigate();
     const [recipe, setRecipe] = useState<any>(null);
+    const [sharingRecipe, setSharingRecipe] = useState(false);
     const [loading, setLoading] = useState(true);
     const [completedSteps, setCompletedSteps] = useState<number[]>([]);
     const [checkedIngredients, setCheckedIngredients] = useState<Set<string>>(() => {
@@ -332,6 +333,33 @@ const RecipeDetail = () => {
             navigate('/discovery');
         } catch (err) {
             console.error(err);
+        }
+    };
+
+    const handleToggleRecipeSharing = async () => {
+        if (!recipe) return;
+        const targetVisibility = recipe.visibility === 'HOUSEHOLD' ? 'PRIVATE' : 'HOUSEHOLD';
+
+        setSharingRecipe(true);
+        try {
+            const res = await fetchWithAuth(`${API_BASE}/recipes/${recipe.id}/visibility`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ visibility: targetVisibility })
+            });
+            const result = await res.json();
+
+            if (!res.ok) {
+                toast.error(result.message || 'Failed to update sharing');
+                return;
+            }
+
+            setRecipe((prev: any) => prev ? { ...prev, visibility: result.data.visibility, householdId: result.data.householdId } : prev);
+            toast.success(targetVisibility === 'HOUSEHOLD' ? 'Shared with household' : 'Recipe is now private');
+        } catch (err) {
+            toast.error('Failed to update sharing');
+        } finally {
+            setSharingRecipe(false);
         }
     };
 
@@ -724,6 +752,16 @@ const RecipeDetail = () => {
                 <div className="absolute top-4 right-4 flex items-center gap-2 z-10">
                     {(isAdmin || (isAuthenticated && user?.id === recipe?.author?.id)) && (
                         <div className="flex gap-2 mr-1">
+                            {recipe?.visibility !== 'PUBLIC' && (
+                                <button
+                                    onClick={handleToggleRecipeSharing}
+                                    disabled={sharingRecipe}
+                                    title={recipe?.visibility === 'HOUSEHOLD' ? 'Make this recipe private' : 'Share this recipe with your household'}
+                                    className="bg-white dark:bg-gray-900/90 backdrop-blur text-gray-800 dark:text-gray-200 px-4 py-2 rounded-xl font-black text-sm hover:bg-white dark:hover:bg-orange-500 transition-all shadow-lg disabled:opacity-50"
+                                >
+                                    {recipe?.visibility === 'HOUSEHOLD' ? '🔒 Make Private' : '🏠 Share to Household'}
+                                </button>
+                            )}
                             <Link to={`/edit-recipe/${recipe.slug}`}>
                                 <button title="Edit Recipe" className="bg-white dark:bg-gray-900/90 backdrop-blur text-gray-800 dark:text-gray-200 px-4 py-2 rounded-xl font-black text-sm hover:bg-white dark:hover:bg-orange-500 transition-all shadow-lg">
                                     ✏️ Edit

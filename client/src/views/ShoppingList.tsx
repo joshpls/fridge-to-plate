@@ -1,7 +1,7 @@
 // src/views/ShoppingList.tsx
 import { useEffect, useState, useMemo } from 'react';
-import { storageService } from '../services/storageService';
-import type { ShoppingListItem, Ingredient } from '../models/Recipe';
+import { shoppingListService, type ServerShoppingItem } from '../services/shoppingListService';
+import type { Ingredient } from '../models/Recipe';
 import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { X, Printer, Search, Plus, Check, Edit2 } from 'lucide-react'; 
@@ -18,7 +18,7 @@ const ShoppingList = () => {
     const { token } = useAuth();
     
     // --- Data States ---
-    const [items, setItems] = useState<ShoppingListItem[]>([]);
+    const [items, setItems] = useState<ServerShoppingItem[]>([]);
     const [taxonomy, setTaxonomy] = useState<any>(null);
     const [isSyncing, setIsSyncing] = useState(false);
     
@@ -28,8 +28,9 @@ const ShoppingList = () => {
     
     const [editForm, setEditForm] = useState({ quantity: '1', unitId: '' });
 
-    const loadLocalList = () => {
-        setItems(storageService.shopping.get());
+    const loadList = async () => {
+        const list = await shoppingListService.getList();
+        setItems(list);
     };
 
     const fetchTaxonomy = async () => {
@@ -42,10 +43,10 @@ const ShoppingList = () => {
     };
 
     useEffect(() => {
-        loadLocalList();
+        loadList();
         fetchTaxonomy();
-        window.addEventListener('shoppingListUpdated', loadLocalList);
-        return () => window.removeEventListener('shoppingListUpdated', loadLocalList);
+        window.addEventListener('shoppingListUpdated', loadList);
+        return () => window.removeEventListener('shoppingListUpdated', loadList);
     }, []);
 
     const filteredResults = useMemo(() => {
@@ -56,10 +57,14 @@ const ShoppingList = () => {
         );
     }, [searchTerm, taxonomy]);
 
-    const handleRemoveItem = (e: React.MouseEvent, ingredientId: string) => {
+    const handleRemoveItem = async (e: React.MouseEvent, ingredientId: string) => {
         e.stopPropagation();
-        storageService.shopping.removeItem(ingredientId);
-        toast.success("Item removed");
+        try {
+            await shoppingListService.removeItem(ingredientId);
+            toast.success("Item removed");
+        } catch {
+            toast.error("Could not remove item");
+        }
     };
 
     const handleClearList = async () => {
@@ -70,13 +75,17 @@ const ShoppingList = () => {
             variant: "info"
         });
         if (!isConfirmed) return;
-        storageService.shopping.clear();
-        toast.success("List Cleared");
+        try {
+            await shoppingListService.clear();
+            toast.success("List Cleared");
+        } catch {
+            toast.error("Could not clear list");
+        }
     };
 
     const handlePrint = () => window.print();
 
-    const startEdit = (e: React.MouseEvent, item: ShoppingListItem) => {
+    const startEdit = (e: React.MouseEvent, item: ServerShoppingItem) => {
         e.stopPropagation();
         // Load existing quantity and unitId into the form
         setEditForm({ 
@@ -86,52 +95,60 @@ const ShoppingList = () => {
         setEditingId(item.ingredientId);
     };
 
-    const saveEdit = (e: React.MouseEvent, item: ShoppingListItem) => {
+    const saveEdit = async (e: React.MouseEvent, item: ServerShoppingItem) => {
         e.stopPropagation();
-        
-        // Find the unit abbreviation from taxonomy to keep the display name updated
-        const selectedUnit = taxonomy?.units?.find((u: any) => u.id === editForm.unitId);
-        
-        storageService.shopping.updateItem({
-            ...item,
-            quantity: editForm.quantity,
-            unitId: editForm.unitId,
-            unit: selectedUnit ? (selectedUnit.abbreviation || selectedUnit.name) : item.unit
-        });
-        setEditingId(null);
+
+        try {
+            await shoppingListService.updateItem(item.ingredientId, {
+                quantity: editForm.quantity,
+                unitId: editForm.unitId || null
+            });
+            setEditingId(null);
+        } catch {
+            toast.error("Could not save changes");
+        }
     };
 
-    const handleAddFromSearch = (ing: Ingredient) => {
+    const handleAddFromSearch = async (ing: Ingredient) => {
         const existing = items.find(i => i.ingredientId === ing.id);
-        
-        const newItem: ShoppingListItem = existing ? existing : {
-            ingredientId: ing.id,
-            name: ing.name,
-            quantity: '1',
-            unit: 'unit',
-            unitId: '',
-            bought: false
-        };
 
-        storageService.shopping.updateItem(newItem);
-        setSearchTerm('');
-        setEditForm({ quantity: newItem.quantity, unitId: newItem.unitId || '' });
-        setEditingId(newItem.ingredientId);
+        if (existing) {
+            setEditForm({ quantity: existing.quantity, unitId: existing.unitId || '' });
+            setEditingId(existing.ingredientId);
+            return;
+        }
+
+        try {
+            await shoppingListService.addItems([{ ingredientId: ing.id, quantity: '1', unitId: null }]);
+            await loadList();
+            setSearchTerm('');
+            setEditForm({ quantity: '1', unitId: '' });
+            setEditingId(ing.id);
+        } catch {
+            toast.error("Could not add item");
+        }
     };
 
-    const handleToggleBought = (ingredientId: string) => {
+    const handleToggleBought = async (ingredientId: string) => {
         if (editingId) return; // Prevent toggling while editing
-        
-        // This updates the local storage and triggers the 'shoppingListUpdated' event
-        storageService.shopping.toggleBought(ingredientId);
+
+        const item = items.find(i => i.ingredientId === ingredientId);
+        if (!item) return;
+
+        try {
+            await shoppingListService.updateItem(ingredientId, { bought: !item.bought });
+        } catch {
+            toast.error("Could not update item");
+            await loadList();
+        }
     };
 
     const buyAll = async () => {
         if (!token) return toast.error("You must be logged in to update your pantry.");
-        
-        // Use the full list from storage to match your old behavior
-        const list = storageService.shopping.get();
-        
+
+        // Use the current list from state
+        const list = items;
+
         if (list.length === 0) {
             toast.error("Your shopping list is empty");
             return;
@@ -139,11 +156,11 @@ const ShoppingList = () => {
 
         setIsSyncing(true);
         try {
-            // We send the whole list to the bulk pantry endpoint[cite: 1]
+            // We send the whole list to the bulk pantry endpoint
             const res = await fetchWithAuth(`${API_BASE}/pantry/bulk`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ items: list }) 
+                body: JSON.stringify({ items: list.map(i => ({ ingredientId: i.ingredientId, quantity: i.quantity, unitId: i.unitId || null })) })
             });
 
             const result = await res.json();
@@ -151,8 +168,8 @@ const ShoppingList = () => {
             if (result.status === 'success') {
                 toast.success("Pantry successfully stocked!");
 
-                // Clear the local shopping list after successful sync
-                storageService.shopping.clear();
+                // Clear the shopping list after successful sync
+                await shoppingListService.clear();
 
                 // Refresh the pantry data and badge count
                 await pantryService.getPantry(true);
@@ -173,6 +190,7 @@ const ShoppingList = () => {
             <header className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800/50 pb-4 print:border-b-2 print:border-black">
                 <div>
                     <h1 className="text-3xl font-black text-gray-900 dark:text-white tracking-tight print:text-4xl">Shopping List</h1>
+                    <p className="text-sm text-gray-500 dark:text-gray-400 font-medium mt-1 print:hidden">Shared with your household</p>
                     <p className="hidden print:block text-gray-500 dark:text-gray-400 font-bold mt-1">
                         {new Date().toLocaleDateString()}
                     </p>
@@ -266,6 +284,9 @@ const ShoppingList = () => {
                                     <div className={`${item.bought ? 'line-through text-gray-400 dark:text-white print:no-underline' : ''}`}>
                                         <p className="font-bold text-gray-800 dark:text-gray-300 print:text-black">{item.name}</p>
                                         <p className="text-xs text-gray-500 dark:text-gray-200">{item.quantity} {item.unit}</p>
+                                        {item.addedByName && (
+                                            <p className="text-[10px] text-gray-400 dark:text-gray-500 print:hidden">Added by {item.addedByName}</p>
+                                        )}
                                     </div>
                                 )}
                             </div>

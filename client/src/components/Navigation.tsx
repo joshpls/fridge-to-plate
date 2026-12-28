@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { storageService } from '../services/storageService';
 import { useAuth } from '../context/AuthContext';
 import { getDisplayName } from '../utils/userUtils';
 import { API_BASE } from '../utils/apiConfig';
@@ -21,9 +20,10 @@ export const Navigation = () => {
     const fetchAllCounts = async () => {
         try {
             if (isAuthenticated && user?.id) {
-                const [pantryData, inviteRes] = await Promise.all([
+                const [pantryData, inviteRes, shoppingRes] = await Promise.all([
                     pantryService.getPantry(),
-                    fetchWithAuth(`${API_BASE}/household/invites/me`)
+                    fetchWithAuth(`${API_BASE}/household/invites/me`),
+                    fetchWithAuth(`${API_BASE}/shopping`)
                 ]);
 
                 if (Array.isArray(pantryData)) {
@@ -35,8 +35,11 @@ export const Navigation = () => {
                     setInviteCount(iResult.data?.length || 0);
                 }
 
-                const sList = storageService.shopping.get();
-                setShoppingCount(sList.filter(i => !i.bought).length);
+                if (shoppingRes.ok) {
+                    const sResult = await shoppingRes.json();
+                    const sList = sResult.data || [];
+                    setShoppingCount(sList.filter((i: any) => !i.bought).length);
+                }
             }
         } catch (err) {
             console.error("Failed to refresh counts", err);

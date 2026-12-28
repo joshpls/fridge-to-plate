@@ -107,6 +107,7 @@ export const mapRecipeToDto = (
     instructions: recipe.instructions,
     notes: recipe.notes,
     visibility: recipe.visibility,
+    householdId: recipe.householdId ?? null,
     
     prepTime: recipe.prepTime || 0,
     cookTime: recipe.cookTime || 0,

@@ -33,6 +33,20 @@ enum Visibility {
   PUBLIC
 }
 
+enum HouseholdActivityType {
+  HOUSEHOLD_CREATED
+  HOUSEHOLD_RENAMED
+  MEMBER_JOINED
+  MEMBER_LEFT
+  MEMBER_REMOVED
+  ROLE_CHANGED
+  INVITE_SENT
+  RECIPE_SHARED
+  RECIPE_PRIVATE
+  STAPLE_ADDED
+  STAPLE_REMOVED
+}
+
 model User {
   id        String  @id @default(uuid())
   email     String  @unique
@@ -52,10 +66,13 @@ model User {
   households       HouseholdMember[]
   addedPantryItems PantryItem[]      @relation("AddedBy")
   addedIngredients Ingredient[]
+  addedShoppingItems ShoppingListItem[] @relation("AddedShoppingItems")
 
   favorites      Favorite[]
   comments       Comment[]
   createdRecipes Recipe[]   @relation("UserRecipes")
+
+  householdActivities HouseholdActivity[] @relation("HouseholdActivityActor")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
@@ -70,8 +87,9 @@ model Household {
   pantryItems PantryItem[]
   recipes     Recipe[]          @relation("HouseholdRecipes")
   users       User[]
-  favorites   Favorite[]        @relation("HouseholdFavorites")
   staples     HouseholdStaple[]
+  shoppingList ShoppingListItem[]
+  activities  HouseholdActivity[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
@@ -101,6 +119,21 @@ model HouseholdInvite {
 
   household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
   createdAt DateTime  @default(now())
+}
+
+model HouseholdActivity {
+  id          String                @id @default(uuid())
+  householdId String
+  actorId     String?
+  type        HouseholdActivityType
+  metadata    Json?
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  actor     User?     @relation("HouseholdActivityActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([householdId, createdAt])
 }
 
 model IngredientCategory {
@@ -136,6 +169,7 @@ model Ingredient {
   pantryItems       PantryItem[]
   recipeIngredients RecipeIngredient[]
   householdStaples  HouseholdStaple[]  // [NEW]
+  shoppingListItems ShoppingListItem[]
 
   @@index([categoryId])
   @@index([subGroupId])
@@ -174,6 +208,27 @@ model PantryItem {
 
   @@unique([householdId, ingredientId])
   @@index([householdId, expiresAt])
+}
+
+model ShoppingListItem {
+  id           String   @id @default(uuid())
+  householdId  String
+  ingredientId String
+  quantity     String   @default("1")
+  unitId       String?
+  bought       Boolean  @default(false)
+  addedById    String?
+
+  household  Household  @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+  unit       Unit?      @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  addedBy    User?      @relation("AddedShoppingItems", fields: [addedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@unique([householdId, ingredientId])
+  @@index([householdId])
 }
 
 model Recipe {
@@ -259,6 +314,7 @@ model Unit {
   abbreviation      String?
   recipeIngredients RecipeIngredient[]
   pantryItems       PantryItem[]
+  shoppingListItems ShoppingListItem[]
 }
 
 model RecipeIngredient {
@@ -280,12 +336,10 @@ model RecipeIngredient {
 }
 
 model Favorite {
-  userId      String
-  recipeId    String
-  householdId String?
-  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
-  recipe      Recipe     @relation(fields: [recipeId], references: [id], onDelete: Cascade)
-  household   Household? @relation("HouseholdFavorites", fields: [householdId], references: [id], onDelete: Cascade)
+  userId   String
+  recipeId String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  recipe   Recipe @relation(fields: [recipeId], references: [id], onDelete: Cascade)
 
   @@id([userId, recipeId])
 }

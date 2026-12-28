@@ -1,5 +1,8 @@
 import { prisma } from '../config/db.js';
 import crypto from 'crypto';
+import { logActivity } from './activityService.js';
+
+export { getHouseholdActivity } from './activityService.js';
 
 // Product constraint: a household holds at most this many members.
 export const MAX_HOUSEHOLD_SIZE = 6;
@@ -41,12 +44,6 @@ const migrateUserContent = async (tx: any, userId: string, newHouseholdId: strin
         where: { authorId: userId },
         data: { householdId: newHouseholdId }
     });
-
-    // Move all of their favorites to the new household scope
-    await tx.favorite.updateMany({
-        where: { userId: userId },
-        data: { householdId: newHouseholdId }
-    });
 };
 
 const assignFallbackHousehold = async (tx: any, user: any) => {
@@ -83,6 +80,26 @@ export const getMyHouseholds = async (userId: string) => {
     });
 };
 
+export const createHousehold = async (userId: string, rawName: string) => {
+    const name = (rawName || '').trim();
+    if (!name) throw new Error('Household name is required.');
+    if (name.length > 60) throw new Error('Household name must be 60 characters or fewer.');
+
+    return await prisma.$transaction(async (tx) => {
+        const household = await tx.household.create({
+            data: { name }
+        });
+
+        await tx.householdMember.create({
+            data: { userId, householdId: household.id, role: 'OWNER' }
+        });
+
+        await logActivity(tx, household.id, userId, 'HOUSEHOLD_CREATED', { name });
+
+        return household;
+    });
+};
+
 export const toggleMemberRole = async (ownerId: string, householdId: string, targetUserId: string) => {
     return await prisma.$transaction(async (tx) => {
         // Verify the requester is the OWNER of this household
@@ -96,7 +113,8 @@ export const toggleMemberRole = async (ownerId: string, householdId: string, tar
 
         // Find the target user's membership record
         const targetMember = await tx.householdMember.findUnique({
-            where: { userId_householdId: { userId: targetUserId, householdId } }
+            where: { userId_householdId: { userId: targetUserId, householdId } },
+            include: { user: { select: { id: true, alias: true, firstName: true, email: true } } }
         });
 
         if (!targetMember) throw new Error("Target user is not in this household");
@@ -108,11 +126,17 @@ export const toggleMemberRole = async (ownerId: string, householdId: string, tar
             data: { role: targetMember.role === 'MEMBER' ? 'ADMIN' : 'MEMBER' }
         });
 
+        await logActivity(tx, householdId, ownerId, 'ROLE_CHANGED', {
+            targetUserId,
+            targetName: targetMember.user?.alias || targetUserId,
+            role: targetMember.role === 'MEMBER' ? 'ADMIN' : 'MEMBER'
+        });
+
         return true;
     });
 };
 
-export const createInvite = async (householdId: string, email: string) => {
+export const createInvite = async (householdId: string, email: string, actorId: string) => {
     if (!email || !email.trim()) throw new Error("An email address is required to send an invitation.");
 
     // Normalize on write so lookups and storage are consistent regardless of input casing
@@ -152,6 +176,7 @@ export const createInvite = async (householdId: string, email: string) => {
         data: { householdId, email: normalizedEmail, token, expiresAt, status: 'PENDING' }
     });
 
+    await logActivity(prisma, householdId, actorId, 'INVITE_SENT', { email: normalizedEmail });
     return invite;
 };
 
@@ -201,6 +226,8 @@ export const acceptInvite = async (userId: string, token: string) => {
             data: { userId, householdId: invite.householdId, role: 'MEMBER' }
         });
 
+        await logActivity(tx, invite.householdId, userId, 'MEMBER_JOINED', {});
+
         await tx.householdInvite.update({
             where: { id: invite.id },
             data: { status: 'ACCEPTED' }
@@ -238,10 +265,13 @@ export const updateHouseholdName = async (householdId: string, userId: string, n
         throw new Error("Only an Owner or Admin can change the household name.");
     }
 
-    return await prisma.household.update({
+    const updated = await prisma.household.update({
         where: { id: householdId },
         data: { name: newName }
     });
+
+    await logActivity(prisma, householdId, userId, 'HOUSEHOLD_RENAMED', { name: newName });
+    return updated;
 };
 
 export const leaveHousehold = async (userId: string, householdId: string) => {
@@ -255,6 +285,7 @@ export const leaveHousehold = async (userId: string, householdId: string) => {
         }
 
         await safelyRemoveUserFromHousehold(tx, userId, householdId);
+        await logActivity(tx, householdId, userId, 'MEMBER_LEFT', {});
         const fallback = await assignFallbackHousehold(tx, user);
 
         await migrateUserContent(tx, userId, fallback.id);
@@ -277,6 +308,10 @@ export const removeMember = async (adminId: string, householdId: string, targetU
         if (!targetUser) throw new Error("Target user not found");
 
         await safelyRemoveUserFromHousehold(tx, targetUserId, householdId);
+        await logActivity(tx, householdId, adminId, 'MEMBER_REMOVED', {
+            targetUserId,
+            targetName: targetUser.alias || targetUser.firstName || targetUser.email
+        });
         const fallback = await assignFallbackHousehold(tx, targetUser);
 
         await migrateUserContent(tx, targetUserId, fallback.id);
@@ -312,7 +347,11 @@ export const getHouseholdStaples = async (householdId: string) => {
     return staples.map(s => s.ingredientId);
 };
 
-export const toggleHouseholdStaple = async (householdId: string, ingredientId: string) => {
+export const toggleHouseholdStaple = async (householdId: string, ingredientId: string, actorId: string) => {
+    // Fetch ingredient name once for activity metadata
+    const ingredient = await prisma.ingredient.findUnique({ where: { id: ingredientId }, select: { name: true } });
+    const meta = { ingredientId, ingredientName: ingredient?.name || 'Ingredient' };
+
     // Check if the staple already exists
     const existing = await prisma.householdStaple.findUnique({
         where: {
@@ -324,11 +363,13 @@ export const toggleHouseholdStaple = async (householdId: string, ingredientId: s
         await prisma.householdStaple.delete({
             where: { id: existing.id }
         });
+        await logActivity(prisma, householdId, actorId, 'STAPLE_REMOVED', meta);
         return { added: false };
     } else {
         await prisma.householdStaple.create({
             data: { householdId, ingredientId }
         });
+        await logActivity(prisma, householdId, actorId, 'STAPLE_ADDED', meta);
         return { added: true };
     }
 };

@@ -1,5 +1,6 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { Navigation } from './components/Navigation';
+import { ShoppingListMigrator } from './components/ShoppingListMigrator';
 import { Toaster } from 'react-hot-toast';
 import Discovery from './views/Discovery';
 import RecipeDetail from './views/RecipeDetail';
@@ -21,6 +22,7 @@ function App() {
       <Toaster />
       <div className="min-h-screen">
         <Navigation />
+        <ShoppingListMigrator />
 
         <main className="container mx-auto py-8">
           <Routes>
