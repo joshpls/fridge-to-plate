@@ -11,13 +11,19 @@ import householdRoutes from './routes/householdRoutes.js';
 import discoveryRoutes from './routes/discoveryRoutes.js';
 import { tokenBucketLimiter } from './middleware/rateLimiter.js';
 import cookieParser from 'cookie-parser';
+import { existsSync } from 'fs';
 import path from 'path';
 
 const app = express();
 app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT || 5000);
 const HOST = process.env.HOST || '127.0.0.1';
-const clientDistDir = path.resolve(process.cwd(), '../client/dist');
+// Docker image: /app/public (Dockerfile copies client build there, cwd=/app).
+// Local `npm start` from server/: ../client/dist (server/public holds only uploads).
+const clientDistDir = [
+    path.resolve(process.cwd(), 'public'),
+    path.resolve(process.cwd(), '../client/dist'),
+].find((dir) => existsSync(path.join(dir, 'index.html'))) ?? path.resolve(process.cwd(), '../client/dist');
 
 app.use(cors({
     origin: process.env.CLIENT_URL ? process.env.CLIENT_URL.split(',') : [],

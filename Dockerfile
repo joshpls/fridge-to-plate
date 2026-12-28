@@ -51,4 +51,4 @@ USER node
 ENV NODE_ENV=production
 EXPOSE 5000
 
-CMD ["node", "dist/index.js"]
+CMD ["node", "dist/src/index.js"]
