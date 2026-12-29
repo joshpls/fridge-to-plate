@@ -295,6 +295,80 @@ describe('Recipe Service', () => {
     });
   });
 
+  describe('cookbook recipes', () => {
+    it('getFavoriteRecipes fetches with the trimmed cookbook include, newest first', async () => {
+      vi.mocked(prisma.recipe.findMany).mockResolvedValue([{ id: 'recipe-1' }] as any);
+      vi.mocked(prisma.pantryItem.findMany).mockResolvedValue([
+        { ingredientId: 'ing-1', ingredient: { subGroupId: 'sg-1' } }
+      ] as any);
+      vi.mocked(prisma.householdStaple.findMany).mockResolvedValue([
+        { ingredientId: 'ing-2' }
+      ] as any);
+
+      const result = await recipeService.getFavoriteRecipes('user-1', 'house-1');
+
+      expect(prisma.recipe.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { favorites: { some: { userId: 'user-1' } } },
+          orderBy: { createdAt: 'desc' },
+          include: expect.objectContaining({
+            comments: { select: { rating: true } },
+            favorites: { where: { userId: 'user-1' }, select: { userId: true } }
+          })
+        })
+      );
+
+      const findManyCall = vi.mocked(prisma.recipe.findMany).mock.calls[0][0] as any;
+      expect(findManyCall.include).not.toHaveProperty('images');
+      expect(findManyCall.include.ingredients.include.ingredient.select).toEqual({
+        name: true,
+        subGroupId: true,
+        isDefaultStaple: true
+      });
+
+      expect(prisma.pantryItem.findMany).toHaveBeenCalledWith({
+        where: { householdId: 'house-1' },
+        include: { ingredient: { select: { subGroupId: true } } }
+      });
+      expect(prisma.householdStaple.findMany).toHaveBeenCalledWith({
+        where: { householdId: 'house-1' }
+      });
+
+      expect(mapRecipeToDto).toHaveBeenCalledWith(
+        { id: 'recipe-1' },
+        new Set(['ing-1']),
+        new Set(['sg-1']),
+        new Set(['ing-2'])
+      );
+      expect(result).toEqual([{ id: 'recipe-1', mapped: true }]);
+    });
+
+    it('getAuthoredRecipes fetches with the same trimmed include filtered by author', async () => {
+      vi.mocked(prisma.recipe.findMany).mockResolvedValue([]);
+
+      await recipeService.getAuthoredRecipes('user-1', 'house-1');
+
+      expect(prisma.recipe.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { authorId: 'user-1' },
+          orderBy: { createdAt: 'desc' },
+          include: expect.objectContaining({
+            comments: { select: { rating: true } },
+            favorites: { where: { userId: 'user-1' }, select: { userId: true } }
+          })
+        })
+      );
+
+      const findManyCall = vi.mocked(prisma.recipe.findMany).mock.calls[0][0] as any;
+      expect(findManyCall.include).not.toHaveProperty('images');
+      expect(findManyCall.include.ingredients.include.ingredient.select).toEqual({
+        name: true,
+        subGroupId: true,
+        isDefaultStaple: true
+      });
+    });
+  });
+
   describe('activity logging', () => {
     it('createRecipe logs RECIPE_SHARED only when visibility is HOUSEHOLD', async () => {
       vi.mocked(prisma.category.findUnique).mockResolvedValue({ id: 'cat-1' } as any);

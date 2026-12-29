@@ -9,6 +9,7 @@ import { CommentsTab } from '../components/admin/CommentsTab';
 import { API_BASE } from '../utils/apiConfig';
 import { fetchWithAuth } from '../utils/apiClient';
 import { SubstitutionsTab } from '../components/admin/SubstitutionsTab';
+import { AdminAuditLogPanel } from '../components/admin/AdminAuditLogPanel';
 
 const AdminDashboard = () => {
     const { token } = useAuth();
@@ -69,9 +70,14 @@ const AdminDashboard = () => {
 
             <main className="bg-gray-50 dark:bg-gray-800 rounded-3xl p-8 min-h-[400px]">
                 {activeTab === 'overview' && (
-                    <div className="text-center py-20">
-                        <h2 className="text-2xl font-black text-gray-900 dark:text-white mb-4">Welcome, Admin</h2>
-                        <p className="text-gray-500 dark:text-gray-400 max-w-md mx-auto font-medium">Select a tab above to manage your application data, monitor users, or update the recipe taxonomy.</p>
+                    <div className="space-y-6">
+                        <div className="text-center py-6">
+                            <h2 className="text-2xl font-black text-gray-900 dark:text-white mb-2">Welcome, Admin</h2>
+                            <p className="text-gray-500 dark:text-gray-400 max-w-md mx-auto font-medium">
+                                Monitor recent administrative changes below, or select a tab above to manage application data.
+                            </p>
+                        </div>
+                        <AdminAuditLogPanel />
                     </div>
                 )}
 

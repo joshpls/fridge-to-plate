@@ -4,6 +4,28 @@ import { prisma } from '../config/db.js';
 import type { AuthRequest } from '../middleware/authMiddleware.js'; // Use .js extension
 import { sendSuccess, sendError } from '../utils/responseHandler.js';
 import { deleteLocalFile } from '../services/imageService.js';
+import { recordAdminAction } from '../services/adminAuditService.js';
+
+const audit = (
+    req: Request,
+    actionType: string,
+    targetType: string,
+    targetId: string | null,
+    targetLabel: string | null,
+    details?: Record<string, unknown>
+) => {
+    const actor = (req as AuthRequest).user;
+    if (!actor) return Promise.resolve();
+    return recordAdminAction(
+        prisma,
+        { id: actor.id, email: actor.email },
+        actionType,
+        targetType,
+        targetId,
+        targetLabel,
+        details
+    );
+};
 
 export const getSystemStats = async (req: AuthRequest, res: Response) => {
     try {
@@ -101,6 +123,11 @@ export const toggleUserRole = async (req: AuthRequest, res: Response) => {
             data: { role: newRole }
         });
 
+        await audit(req, 'USER_ROLE_CHANGED', 'user', targetUser.id, targetUser.email, {
+            from: targetUser.role,
+            to: newRole
+        });
+
         const { password, ...userWithoutPassword } = updatedUser;
         return sendSuccess(res, userWithoutPassword, `User role updated to ${newRole}`);
     } catch (error) {
@@ -134,6 +161,11 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
             select: { id: true, email: true, firstName: true, lastName: true, alias: true, role: true, createdAt: true, lastActiveAt: true }
         });
 
+        await audit(req, 'USER_UPDATED', 'user', updatedUser.id, updatedUser.email, {
+            previousEmail: targetUser.email,
+            email: updatedUser.email
+        });
+
         return sendSuccess(res, updatedUser, "User updated successfully");
     } catch (error: any) {
         if (error.code === 'P2002') {
@@ -162,6 +194,10 @@ export const deleteUser = async (req: AuthRequest, res: Response) => {
 
         await prisma.user.delete({ where: { id: targetUserId } });
 
+        await audit(req, 'USER_DELETED', 'user', targetUser.id, targetUser.email, {
+            role: targetUser.role
+        });
+
         return sendSuccess(res, null, "User deleted successfully");
     } catch (error: any) {
         if (error.code === 'P2003') {
@@ -180,6 +216,8 @@ export const createCategory = async (req: AuthRequest, res: Response) => {
         const category = await prisma.category.create({
             data: { name }
         });
+
+        await audit(req, 'CATEGORY_CREATED', 'category', category.id, category.name);
 
         return sendSuccess(res, category, "Category created successfully", 201);
     } catch (error) {
@@ -210,6 +248,8 @@ export const createSubcategory = async (req: AuthRequest, res: Response) => {
             }
         });
 
+        await audit(req, 'SUBCATEGORY_CREATED', 'subcategory', subcategory.id, subcategory.name, { categoryId });
+
         return sendSuccess(res, subcategory, "Subcategory created successfully", 201);
     } catch (error) {
         return sendError(res, "Failed to create subcategory", 500, error);
@@ -224,6 +264,7 @@ export const updateCategory = async (req: Request, res: Response) => {
             where: { id: id },
             data: { name }
         });
+        await audit(req, 'CATEGORY_UPDATED', 'category', category.id, category.name);
         return sendSuccess(res, category, "Category updated");
     } catch (error) {
         return sendError(res, "Failed to update category", 500, error);
@@ -233,7 +274,9 @@ export const updateCategory = async (req: Request, res: Response) => {
 export const deleteCategory = async (req: Request, res: Response) => {
     const id = req.params.id as string;
     try {
+        const existing = await prisma.category.findUnique({ where: { id }, select: { name: true } });
         await prisma.category.delete({ where: { id } });
+        await audit(req, 'CATEGORY_DELETED', 'category', id, existing?.name ?? null);
         return sendSuccess(res, null, "Category deleted");
     } catch (error: any) {
         if (error.code === 'P2003') return sendError(res, "Cannot delete: Category is in use by recipes.", 400);
@@ -251,6 +294,7 @@ export const updateSubcategory = async (req: Request, res: Response) => {
             where: { id: id },
             data: { name }
         });
+        await audit(req, 'SUBCATEGORY_UPDATED', 'subcategory', subcategory.id, subcategory.name);
         return sendSuccess(res, subcategory, "Subcategory updated");
     } catch (error) {
         return sendError(res, "Failed to update subcategory", 500, error);
@@ -260,7 +304,9 @@ export const updateSubcategory = async (req: Request, res: Response) => {
 export const deleteSubcategory = async (req: Request, res: Response) => {
     const id = req.params.id as string;
     try {
+        const existing = await prisma.subcategory.findUnique({ where: { id }, select: { name: true } });
         await prisma.subcategory.delete({ where: { id: id } });
+        await audit(req, 'SUBCATEGORY_DELETED', 'subcategory', id, existing?.name ?? null);
         return sendSuccess(res, null, "Subcategory deleted");
     } catch (error: any) {
         if (error.code === 'P2003') return sendError(res, "Cannot delete: Subcategory is in use.", 400);
@@ -272,6 +318,7 @@ export const deleteSubcategory = async (req: Request, res: Response) => {
 export const createIngredientCategory = async (req: Request, res: Response) => {
     try {
         const category = await prisma.ingredientCategory.create({ data: { name: req.body.name } });
+        await audit(req, 'INGREDIENT_CATEGORY_CREATED', 'ingredient_category', category.id, category.name);
         res.json({ status: 'success', data: category });
     } catch (error) { res.status(500).json({ status: 'error', message: 'Failed to create' }); }
 };
@@ -282,6 +329,7 @@ export const updateIngredientCategory = async (req: Request, res: Response) => {
         const category = await prisma.ingredientCategory.update({
             where: { id: id }, data: { name: req.body.name }
         });
+        await audit(req, 'INGREDIENT_CATEGORY_UPDATED', 'ingredient_category', category.id, category.name);
         res.json({ status: 'success', data: category });
     } catch (error) { res.status(500).json({ status: 'error' }); }
 };
@@ -289,7 +337,9 @@ export const updateIngredientCategory = async (req: Request, res: Response) => {
 export const deleteIngredientCategory = async (req: Request, res: Response) => {
     try {
         const id = req.params.id as string;
+        const existing = await prisma.ingredientCategory.findUnique({ where: { id }, select: { name: true } });
         await prisma.ingredientCategory.delete({ where: { id: id } });
+        await audit(req, 'INGREDIENT_CATEGORY_DELETED', 'ingredient_category', id, existing?.name ?? null);
         res.json({ status: 'success' });
     } catch (error) { res.status(500).json({ status: 'error' }); }
 };
@@ -308,6 +358,10 @@ export const createIngredient = async (req: AuthRequest, res: Response) => {
             },
             include: { user: { select: { id: true, email: true, firstName: true, lastName: true, alias: true } } }
         });
+        await audit(req, 'INGREDIENT_CREATED', 'ingredient', ingredient.id, ingredient.name, {
+            categoryId: ingredient.categoryId ?? null,
+            isDefaultStaple: ingredient.isDefaultStaple
+        });
         res.json({ status: 'success', data: ingredient });
     } catch (error) { res.status(500).json({ status: 'error' }); }
 };
@@ -320,6 +374,10 @@ export const updateIngredient = async (req: Request, res: Response) => {
             where: { id: id },
             data: { name, categoryId: categoryId || null, isDefaultStaple }
         });
+        await audit(req, 'INGREDIENT_UPDATED', 'ingredient', ingredient.id, ingredient.name, {
+            categoryId: ingredient.categoryId ?? null,
+            isDefaultStaple: ingredient.isDefaultStaple
+        });
         res.json({ status: 'success', data: ingredient });
     } catch (error) { res.status(500).json({ status: 'error' }); }
 };
@@ -327,7 +385,9 @@ export const updateIngredient = async (req: Request, res: Response) => {
 export const deleteIngredient = async (req: Request, res: Response) => {
     try {
         const id = req.params.id as string;
+        const existing = await prisma.ingredient.findUnique({ where: { id }, select: { name: true } });
         await prisma.ingredient.delete({ where: { id: id } });
+        await audit(req, 'INGREDIENT_DELETED', 'ingredient', id, existing?.name ?? null);
         res.json({ status: 'success' });
     } catch (error) { res.status(500).json({ status: 'error' }); }
 };
@@ -348,6 +408,9 @@ export const createSubstitutionGroup = async (req: Request, res: Response) => {
                 ingredients: { connect: req.body.ingredientIds.map((id: string) => ({ id })) }
             }
         });
+        await audit(req, 'SUBSTITUTION_GROUP_CREATED', 'substitution_group', group.id, group.name, {
+            ingredientCount: req.body.ingredientIds?.length ?? 0
+        });
         res.json({ status: 'success', data: group });
     } catch (error) { res.status(500).json({ status: 'error' }); }
 };
@@ -362,6 +425,9 @@ export const updateSubstitutionGroup = async (req: Request, res: Response) => {
                 ingredients: { set: req.body.ingredientIds.map((id: string) => ({ id })) }
             }
         });
+        await audit(req, 'SUBSTITUTION_GROUP_UPDATED', 'substitution_group', group.id, group.name, {
+            ingredientCount: req.body.ingredientIds?.length ?? 0
+        });
         res.json({ status: 'success', data: group });
     } catch (error) { res.status(500).json({ status: 'error' }); }
 };
@@ -369,7 +435,9 @@ export const updateSubstitutionGroup = async (req: Request, res: Response) => {
 export const deleteSubstitutionGroup = async (req: Request, res: Response) => {
     try {
         const id = req.params.id as string;
+        const existing = await prisma.substitutionGroup.findUnique({ where: { id }, select: { name: true } });
         await prisma.substitutionGroup.delete({ where: { id: id } });
+        await audit(req, 'SUBSTITUTION_GROUP_DELETED', 'substitution_group', id, existing?.name ?? null);
         res.json({ status: 'success' });
     } catch (error) { res.status(500).json({ status: 'error' }); }
 };
@@ -451,12 +519,14 @@ export const deleteRecipe = async (req: Request, res: Response) => {
     try {
         const existingRecipe = await prisma.recipe.findUnique({
             where: { id },
-            select: { imageUrl: true, images: { select: { url: true } } }
+            select: { name: true, imageUrl: true, images: { select: { url: true } } }
         });
 
         await prisma.recipe.delete({
             where: { id: id }
         });
+
+        await audit(req, 'RECIPE_DELETED', 'recipe', id, existingRecipe?.name ?? null);
 
         if (existingRecipe) {
             const urlsToDelete = new Set<string>();
@@ -501,6 +571,11 @@ export const updateRecipeAuthor = async (req: Request, res: Response) => {
             }
         });
 
+        await audit(req, 'RECIPE_AUTHOR_CHANGED', 'recipe', updatedRecipe.id, updatedRecipe.name, {
+            authorId: user.id,
+            authorEmail: user.email
+        });
+
         res.status(200).json({
             status: 'success',
             message: 'Recipe author updated successfully',
@@ -525,6 +600,8 @@ export const createTag = async (req: Request, res: Response) => {
             }
         });
 
+        await audit(req, 'TAG_CREATED', 'tag', newTag.id, newTag.name, { code: newTag.code });
+
         res.status(201).json({ status: 'success', data: newTag });
     } catch (error: any) {
         console.error("Failed to create tag:", error);
@@ -540,9 +617,13 @@ export const deleteTag = async (req: Request, res: Response) => {
     try {
         const id = req.params.id as string;
 
+        const existing = await prisma.tag.findUnique({ where: { id }, select: { name: true, code: true } });
+
         await prisma.tag.delete({
             where: { id }
         });
+
+        await audit(req, 'TAG_DELETED', 'tag', id, existing?.name ?? null, { code: existing?.code ?? null });
 
         res.status(200).json({ status: 'success', message: 'Tag deleted successfully' });
     } catch (error) {
@@ -563,6 +644,8 @@ export const createUnit = async (req: Request, res: Response) => {
             }
         });
 
+        await audit(req, 'UNIT_CREATED', 'unit', newUnit.id, newUnit.name, { abbreviation: newUnit.abbreviation });
+
         res.status(201).json({ status: 'success', data: newUnit });
     } catch (error: any) {
         console.error("Failed to create unit:", error);
@@ -577,9 +660,13 @@ export const deleteUnit = async (req: Request, res: Response) => {
     try {
         const id = req.params.id as string;
 
+        const existing = await prisma.unit.findUnique({ where: { id }, select: { name: true, abbreviation: true } });
+
         await prisma.unit.delete({
             where: { id }
         });
+
+        await audit(req, 'UNIT_DELETED', 'unit', id, existing?.name ?? null, { abbreviation: existing?.abbreviation ?? null });
 
         res.status(200).json({ status: 'success', message: 'Unit deleted successfully' });
     } catch (error) {
@@ -604,6 +691,8 @@ export const createModifier = async (req: Request, res: Response) => {
             }
         });
 
+        await audit(req, 'MODIFIER_CREATED', 'modifier', newModifier.id, newModifier.name);
+
         res.status(201).json({ status: 'success', data: newModifier });
     } catch (error: any) {
         console.error("Failed to create modifier:", error);
@@ -618,9 +707,13 @@ export const deleteModifier = async (req: Request, res: Response) => {
     try {
         const id = req.params.id as string;
 
+        const existing = await prisma.modifier.findUnique({ where: { id }, select: { name: true } });
+
         await prisma.modifier.delete({
             where: { id }
         });
+
+        await audit(req, 'MODIFIER_DELETED', 'modifier', id, existing?.name ?? null);
 
         res.status(200).json({ status: 'success', message: 'Modifier deleted successfully' });
     } catch (error: any) {
@@ -684,6 +777,14 @@ export const deleteComment = async (req: Request, res: Response) => {
             include: { images: true }
         });
         await prisma.comment.delete({ where: { id } });
+        await audit(
+            req,
+            'COMMENT_DELETED',
+            'comment',
+            id,
+            comment?.content ? comment.content.slice(0, 80) : null,
+            { recipeId: comment?.recipeId ?? null }
+        );
         // Remove the review's photos from disk (nested reviews/{id}/ paths).
         await Promise.all((comment?.images || []).map((image: any) => deleteLocalFile(image.url)));
         res.status(200).json({ status: 'success', message: "Comment deleted" });

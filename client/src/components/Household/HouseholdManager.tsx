@@ -178,6 +178,7 @@ export const HouseholdManager = ({ onHouseholdsChanged }: HouseholdManagerProps)
     const [leavingHousehold, setLeavingHousehold] = useState(false);
 
     const rosterMenuRef = useRef<HTMLDivElement>(null);
+    const rowMenuRef = useRef<HTMLDivElement>(null);
 
     const fetchAllData = async () => {
         try {
@@ -212,10 +213,13 @@ export const HouseholdManager = ({ onHouseholdsChanged }: HouseholdManagerProps)
     useEffect(() => {
         if (!rosterMenuOpen && !openRowMenuId) return;
         const handleClickOutside = (e: MouseEvent) => {
-            if (rosterMenuRef.current && !rosterMenuRef.current.contains(e.target as Node)) {
+            const target = e.target as Node;
+            if (rosterMenuRef.current && !rosterMenuRef.current.contains(target)) {
                 setRosterMenuOpen(false);
             }
-            setOpenRowMenuId(null);
+            if (rowMenuRef.current && !rowMenuRef.current.contains(target)) {
+                setOpenRowMenuId(null);
+            }
         };
         document.addEventListener('mousedown', handleClickOutside);
         return () => document.removeEventListener('mousedown', handleClickOutside);
@@ -710,7 +714,10 @@ export const HouseholdManager = ({ onHouseholdsChanged }: HouseholdManagerProps)
                                             </div>
 
                                             {/* Mobile per-row overflow menu */}
-                                            <div className="sm:hidden relative">
+                                            <div
+                                                className="sm:hidden relative"
+                                                ref={openRowMenuId === m.user.id ? rowMenuRef : undefined}
+                                            >
                                                 <button
                                                     onClick={(e) => {
                                                         e.stopPropagation();

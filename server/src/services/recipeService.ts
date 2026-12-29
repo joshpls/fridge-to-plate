@@ -23,6 +23,25 @@ const recipeIncludes = (userId: string) => ({
   }
 });
 
+// Cookbook cards + RecipeModal need ingredients, tags, rating average, and
+// favorite state — not comment bodies/users/images or the recipe image array.
+const cookbookRecipeIncludes = (userId: string) => ({
+  author: userProfileSelect,
+  category: true,
+  subcategory: true,
+  tags: true,
+  favorites: { where: { userId }, select: { userId: true } },
+  comments: { select: { rating: true } },
+  ingredients: {
+    orderBy: { order: 'asc' as const },
+    include: {
+      ingredient: { select: { name: true, subGroupId: true, isDefaultStaple: true } },
+      unit: { select: { id: true, name: true, abbreviation: true } },
+      modifier: { select: { name: true } }
+    }
+  }
+});
+
 const fallbackIncludes = {
     author: userProfileSelect,
     category: true,
@@ -423,7 +442,8 @@ export const getFavoriteRecipes = async (userId: string, activeHouseholdId?: str
   const [recipes, context] = await Promise.all([
     prisma.recipe.findMany({
       where: { favorites: { some: { userId } } },
-      include: recipeIncludes(userId)
+      include: cookbookRecipeIncludes(userId),
+      orderBy: { createdAt: 'desc' }
     }),
     getUserHouseholdContext(activeHouseholdId)
   ]);
@@ -435,7 +455,7 @@ export const getAuthoredRecipes = async (userId: string, activeHouseholdId?: str
   const [recipes, context] = await Promise.all([
     prisma.recipe.findMany({
       where: { authorId: userId },
-      include: recipeIncludes(userId),
+      include: cookbookRecipeIncludes(userId),
       orderBy: { createdAt: 'desc' }
     }),
     getUserHouseholdContext(activeHouseholdId)

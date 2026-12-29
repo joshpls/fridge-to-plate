@@ -1,6 +1,7 @@
 // server/src/routes/adminRoutes.ts
 import express from 'express';
 import { getAllUsers, getSystemStats, toggleUserRole, createCategory, createSubcategory, updateCategory, deleteCategory, updateSubcategory, deleteSubcategory, createIngredient, updateIngredient, deleteIngredient, getAllRecipes, deleteRecipe, updateRecipeAuthor, createTag, deleteTag, createUnit, deleteUnit, deleteComment, updateUser, deleteUser, getAllComments, createModifier, deleteModifier, createIngredientCategory, updateIngredientCategory, deleteIngredientCategory, getSubstitutions, createSubstitutionGroup, updateSubstitutionGroup, deleteSubstitutionGroup } from '../controllers/adminController.js';
+import { getAdminAuditLog } from '../controllers/adminAuditController.js';
 import { requireAuth, requireAdmin } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
@@ -11,6 +12,9 @@ router.use(requireAdmin);
 
 // Dashboard Stats
 router.get('/stats', getSystemStats);
+
+// Audit Log
+router.get('/audit-log', getAdminAuditLog);
 
 // User Management
 router.get('/users', getAllUsers);

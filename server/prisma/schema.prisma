@@ -136,6 +136,25 @@ model HouseholdActivity {
   @@index([householdId, createdAt])
 }
 
+// Admin dashboard mutation audit trail. Actor fields are snapshots (no FK) so
+// entries survive later user deletion. targetType/actionType are uppercase
+// action names + snake_case target types validated by the audit service callers.
+model AdminAuditLog {
+  id          String   @id @default(uuid())
+  actorId     String
+  actorEmail  String
+  actionType  String
+  targetType  String
+  targetId    String?
+  targetLabel String?
+  details     Json?
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([actionType])
+  @@index([targetType])
+}
+
 model IngredientCategory {
   id          String       @id @default(uuid())
   name        String       @unique
