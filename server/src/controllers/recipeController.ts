@@ -3,7 +3,13 @@ import * as recipeService from '../services/recipeService.js';
 import { sendSuccess, sendError } from '../utils/responseHandler.js';
 import { prisma } from '../config/db.js';
 import type { AuthRequest } from '../middleware/authMiddleware.js';
-import { deleteLocalFile } from './uploadController.js';
+import { deleteLocalFile, compressAndSaveImage } from '../services/imageService.js';
+import {
+    MAX_REVIEW_IMAGES,
+    parseReviewImageUrls,
+    assertPublicUrl,
+    downloadReviewImage
+} from '../services/reviewImageService.js';
 import jwt from 'jsonwebtoken';
 import fs from 'fs/promises';
 import path from 'path';
@@ -145,6 +151,7 @@ export const updateRecipe = async (req: AuthRequest, res: Response) => {
     const { id } = req.params;
     const userId = req.user!.id;
     const userRole = req.user!.role;
+    const activeHouseholdId = req.user!.activeHouseholdId;
     const recipeData = req.body;
 
     if (typeof id !== 'string') {
@@ -155,7 +162,7 @@ export const updateRecipe = async (req: AuthRequest, res: Response) => {
         where: { id }, select: { imageUrl: true } 
     });
 
-    const updatedRecipe = await recipeService.updateRecipe(id, userId, recipeData, userRole);
+    const updatedRecipe = await recipeService.updateRecipe(id, userId, recipeData, userRole, activeHouseholdId);
 
     if (existingRecipe?.imageUrl && existingRecipe.imageUrl !== recipeData.imageUrl) {
         await deleteLocalImage(existingRecipe.imageUrl);
@@ -169,6 +176,38 @@ export const updateRecipe = async (req: AuthRequest, res: Response) => {
   } catch (error: any) {
     console.error("Error updating recipe:", error);
     return res.status(500).json({ status: 'error', message: error.message });
+  }
+};
+
+export const updateRecipeVisibility = async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { visibility } = req.body || {};
+
+    if (typeof id !== 'string') {
+      return res.status(400).json({ status: 'error', message: 'Invalid recipe ID format' });
+    }
+
+    if (!['PRIVATE', 'HOUSEHOLD'].includes(visibility)) {
+      return res.status(400).json({ status: 'error', message: 'Visibility must be PRIVATE or HOUSEHOLD' });
+    }
+
+    const updated = await recipeService.updateRecipeVisibility(
+      id,
+      req.user!.id,
+      req.user!.role,
+      visibility,
+      req.user!.activeHouseholdId
+    );
+
+    return res.status(200).json({
+      status: 'success',
+      data: updated,
+      message: visibility === 'HOUSEHOLD' ? 'Recipe shared with household' : 'Recipe is now private'
+    });
+  } catch (error: any) {
+    const status = error.message === 'Unauthorized or Recipe not found.' ? 403 : 500;
+    return res.status(status).json({ status: 'error', message: error.message });
   }
 };
 
@@ -187,7 +226,11 @@ export const deleteRecipe = async (req: AuthRequest, res: Response) => {
 
     const existingRecipe = await prisma.recipe.findUnique({
       where: { id },
-      select: { imageUrl: true, images: { select: { url: true } } }
+      select: {
+        imageUrl: true,
+        images: { select: { url: true } },
+        comments: { select: { images: { select: { url: true } } } }
+      }
     });
 
     await recipeService.deleteRecipe(id, userId, userRole);
@@ -197,6 +240,13 @@ export const deleteRecipe = async (req: AuthRequest, res: Response) => {
       if (existingRecipe.imageUrl) urlsToDelete.add(existingRecipe.imageUrl);
       if (existingRecipe.images) {
         for (const img of existingRecipe.images) {
+          if (img.url) urlsToDelete.add(img.url);
+        }
+      }
+      // Review photos live in nested folders (reviews/{commentId}/...) and must
+      // be removed when the recipe (and its comments) is deleted.
+      for (const comment of existingRecipe.comments || []) {
+        for (const img of comment.images || []) {
           if (img.url) urlsToDelete.add(img.url);
         }
       }
@@ -260,12 +310,11 @@ export const getRecipeDetail = async (req: Request, res: Response) => {
 export const handleToggleFavorite = async (req: AuthRequest, res: Response) => {
   const slug = req.params.slug as string;
   const userId = req.user!.id;
-  const activeHouseholdId = req.user!.activeHouseholdId;
 
   if (!slug) return res.status(400).json({ status: 'error', message: 'Missing recipe slug' });
 
   try {
-    const result = await recipeService.toggleRecipeFavorite(userId, activeHouseholdId, slug);
+    const result = await recipeService.toggleRecipeFavorite(userId, slug);
     res.status(200).json({ status: 'success', data: result });
   } catch (error: any) {
     const statusCode = error.message === 'Recipe not found' ? 404 : 500;
@@ -287,10 +336,35 @@ export const getFavorites = async (req: AuthRequest, res: Response) => {
 
 export const createComment = async (req: AuthRequest, res: Response) => {
     try {
-        const { content, rating } = req.body;
+        const { content, rating, imageUrls } = req.body;
         const userId = req.user!.id;
         const recipeId = req.params.id as string;
+        const uploadedFiles = (req.files as Express.Multer.File[]) || [];
 
+        // Combine uploaded files and pasted/typed URLs (URLs first, matching
+        // the client's preview ordering: pasted URLs then file uploads).
+        let urlList: string[] = [];
+        try {
+            urlList = parseReviewImageUrls(imageUrls);
+        } catch {
+            return res.status(400).json({ status: 'error', message: 'Image URLs must be provided as an array' });
+        }
+
+        if (urlList.length + uploadedFiles.length > MAX_REVIEW_IMAGES) {
+            return res.status(400).json({ status: 'error', message: `You can attach up to ${MAX_REVIEW_IMAGES} photos per review.` });
+        }
+
+        // Validate every URL up front so a rejected one doesn't leave files behind.
+        for (const rawUrl of urlList) {
+            try {
+                await assertPublicUrl(rawUrl);
+            } catch (err: any) {
+                return res.status(400).json({ status: 'error', message: err.message || 'Invalid image URL' });
+            }
+        }
+
+        // Create the comment first so review images can live under its id
+        // (`public/uploads/reviews/{commentId}/`), mirroring the recipe image flow.
         const newComment = await prisma.comment.create({
             data: { 
                 content, 
@@ -310,7 +384,37 @@ export const createComment = async (req: AuthRequest, res: Response) => {
             }
         });
 
-        res.status(201).json({ status: 'success', data: newComment });
+        // Persist image rows for every attached photo, keeping submission order.
+        const savedImages: Array<{ url: string }> = [];
+        try {
+            let nextOrder = 0;
+
+            for (const rawUrl of urlList) {
+                const buffer = await downloadReviewImage(rawUrl);
+                const { url } = await compressAndSaveImage(buffer, path.join('reviews', newComment.id));
+                savedImages.push({ url });
+                await prisma.commentImage.create({
+                    data: { commentId: newComment.id, url, order: nextOrder++ }
+                });
+            }
+
+            for (const file of uploadedFiles) {
+                const { url } = await compressAndSaveImage(file.buffer, path.join('reviews', newComment.id));
+                savedImages.push({ url });
+                await prisma.commentImage.create({
+                    data: { commentId: newComment.id, url, order: nextOrder++ }
+                });
+            }
+        } catch (imageError: any) {
+            // Roll back partial work: remove any files already written and the
+            // comment itself so a failed submission leaves no orphans.
+            await Promise.all(savedImages.map(({ url }) => deleteLocalFile(url)));
+            await prisma.comment.delete({ where: { id: newComment.id } }).catch(() => {});
+
+            return res.status(400).json({ status: 'error', message: imageError.message || 'Failed to process images' });
+        }
+
+        res.status(201).json({ status: 'success', data: { ...newComment, images: savedImages } });
     } catch (error) {
         console.error("Comment Post Error:", error);
         res.status(500).json({ status: 'error', message: "Failed to post comment" });
@@ -323,12 +427,18 @@ export const deleteUserComment = async (req: AuthRequest, res: Response) => {
         const userId = req.user!.id;
         const userRole = req.user!.role;
 
-        const comment = await prisma.comment.findUnique({ where: { id: commentId }});
+        const comment = await prisma.comment.findUnique({
+            where: { id: commentId },
+            include: { images: true }
+        });
         if (!comment || (comment.userId !== userId && userRole !== 'ADMIN')) {
             return res.status(403).json({ status: 'error', message: 'Unauthorized' });
         }
 
         await prisma.comment.delete({ where: { id: commentId } });
+        // Remove the review's photos from disk (nested reviews/{id}/ paths).
+        await Promise.all((comment.images || []).map((image: any) => deleteLocalFile(image.url)));
+
         res.status(200).json({ status: 'success', message: 'Comment deleted' });
     } catch (error) {
         res.status(500).json({ status: 'error', message: 'Failed to delete comment' });

@@ -1,7 +1,7 @@
 // src/pages/RecipeDetail.tsx
 // NOTE: This layout is mirrored by RecipePreview.tsx (the AddRecipe draft preview
 // overlay) — keep section chrome/typography in sync when changing either file.
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { addIngredientsToShoppingList } from '../utils/shoppingUtils';
 import { CompactNutritionDisplay } from '../components/recipes/CompactNutrition';
@@ -9,7 +9,7 @@ import { CookMode, type CookIngredientRow } from '../components/recipes/CookMode
 import { ShareButton } from '../components/ui/ShareButton';
 import { useAuth } from '../context/AuthContext';
 import { getDisplayName } from '../utils/userUtils';
-import { Printer, Play, Heart, Check, Square } from 'lucide-react';
+import { Printer, Play, Heart, Check, Square, Paperclip, Link2, X } from 'lucide-react';
 import { convertUnit } from '../utils/helperFunctions';
 import toast from 'react-hot-toast';
 import { API_BASE, getNetworkImageUrl } from '../utils/apiConfig';
@@ -23,11 +23,23 @@ import { refreshPantryCount } from '../utils/events';
 import { DEFAULT_BANNER_IMAGE, formatDecimalToQuantity, rehydrateIngredients } from '../utils/recipeUtils';
 import { parseStructuredInstructions } from '../utils/instructionUtils';
 
+const MAX_REVIEW_IMAGES = 5;
+const MAX_REVIEW_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB per source image, matching the server limit
+
+// A photo pending attachment to a review (uploaded to the server on submit).
+interface ReviewImageDraft {
+    id: string;
+    url?: string;        // remote URL for link attachments
+    file?: File;         // set for device/pasted files
+    previewUrl: string;  // object URL for files, the remote URL for links
+}
+
 const RecipeDetail = () => {
     const { confirm } = useConfirm();
     const { slug } = useParams<{ slug: string }>();
     const navigate = useNavigate();
     const [recipe, setRecipe] = useState<any>(null);
+    const [sharingRecipe, setSharingRecipe] = useState(false);
     const [loading, setLoading] = useState(true);
     const [completedSteps, setCompletedSteps] = useState<number[]>([]);
     const [checkedIngredients, setCheckedIngredients] = useState<Set<string>>(() => {
@@ -51,6 +63,15 @@ const RecipeDetail = () => {
     const [newComment, setNewComment] = useState('');
     const [newRating, setNewRating] = useState<number>(5);
     const [isSubmittingComment, setIsSubmittingComment] = useState(false);
+
+    // Review Photo Attachments State
+    const [reviewImageDrafts, setReviewImageDrafts] = useState<ReviewImageDraft[]>([]);
+    const [reviewUrlInput, setReviewUrlInput] = useState('');
+    const [showReviewUrlInput, setShowReviewUrlInput] = useState(false);
+    // Lightbox for review photos (kept separate from the recipe gallery lightbox).
+    const [reviewLightbox, setReviewLightbox] = useState<{ commentId: string; index: number } | null>(null);
+    const reviewFileInputRef = useRef<HTMLInputElement>(null);
+    const reviewDraftsRef = useRef<ReviewImageDraft[]>([]);
     const [measurementSystem, setMeasurementSystem] = useState<'original' | 'metric' | 'imperial'>(prefs.unitPreference || 'original');
 
     // Background Data for Smart Swaps
@@ -105,6 +126,21 @@ const RecipeDetail = () => {
         }
     }, [loading, slug]);
 
+    // Keep a ref of the pending review photos so the unmount cleanup can revoke
+    // object URLs (a stale closure inside the cleanup would not see the latest
+    // drafts).
+    useEffect(() => {
+        reviewDraftsRef.current = reviewImageDrafts;
+    }, [reviewImageDrafts]);
+
+    useEffect(() => {
+        return () => {
+            reviewDraftsRef.current.forEach(d => {
+                if (d.file) URL.revokeObjectURL(d.previewUrl);
+            });
+        };
+    }, []);
+
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
             if (lightboxIndex === null || !recipe?.images) return;
@@ -115,6 +151,19 @@ const RecipeDetail = () => {
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [lightboxIndex, recipe]);
+
+    // Keyboard navigation for the review photo lightbox.
+    useEffect(() => {
+        if (!reviewLightbox) return;
+        const images = recipe?.comments?.find((c: any) => c.id === reviewLightbox.commentId)?.images || [];
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setReviewLightbox(null);
+            if (e.key === 'ArrowRight' && images.length > 0) setReviewLightbox({ commentId: reviewLightbox.commentId, index: (reviewLightbox.index + 1) % images.length });
+            if (e.key === 'ArrowLeft' && images.length > 0) setReviewLightbox({ commentId: reviewLightbox.commentId, index: (reviewLightbox.index - 1 + images.length) % images.length });
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [reviewLightbox, recipe]);
 
     useEffect(() => {
         const fetchDetail = async () => {
@@ -287,6 +336,112 @@ const RecipeDetail = () => {
         }
     };
 
+    const handleToggleRecipeSharing = async () => {
+        if (!recipe) return;
+        const targetVisibility = recipe.visibility === 'HOUSEHOLD' ? 'PRIVATE' : 'HOUSEHOLD';
+
+        setSharingRecipe(true);
+        try {
+            const res = await fetchWithAuth(`${API_BASE}/recipes/${recipe.id}/visibility`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ visibility: targetVisibility })
+            });
+            const result = await res.json();
+
+            if (!res.ok) {
+                toast.error(result.message || 'Failed to update sharing');
+                return;
+            }
+
+            setRecipe((prev: any) => prev ? { ...prev, visibility: result.data.visibility, householdId: result.data.householdId } : prev);
+            toast.success(targetVisibility === 'HOUSEHOLD' ? 'Shared with household' : 'Recipe is now private');
+        } catch (err) {
+            toast.error('Failed to update sharing');
+        } finally {
+            setSharingRecipe(false);
+        }
+    };
+
+    // --- Review photo attachment handlers ---
+    const addReviewImageDraft = useCallback((draft: Omit<ReviewImageDraft, 'id'>) => {
+        setReviewImageDrafts(prev => {
+            if (prev.length >= MAX_REVIEW_IMAGES) {
+                toast.error(`You can attach up to ${MAX_REVIEW_IMAGES} photos per review.`);
+                return prev;
+            }
+            return [...prev, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, ...draft }];
+        });
+    }, []);
+
+    const handleReviewFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = ''; // allow re-selecting the same file later
+        files.forEach(file => {
+            if (!file.type.startsWith('image/')) {
+                toast.error('Only image files can be attached to reviews.');
+                return;
+            }
+            if (file.size > MAX_REVIEW_IMAGE_BYTES) {
+                toast.error(`"${file.name}" is larger than 10MB.`);
+                return;
+            }
+            addReviewImageDraft({ file, previewUrl: URL.createObjectURL(file) });
+        });
+    }, [addReviewImageDraft]);
+
+    const handleAddReviewUrl = useCallback(() => {
+        const raw = reviewUrlInput.trim();
+        if (!raw) return;
+        let parsed: URL;
+        try {
+            parsed = new URL(raw);
+        } catch {
+            toast.error('Please enter a valid image URL.');
+            return;
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            toast.error('Image URLs must start with http:// or https://');
+            return;
+        }
+        addReviewImageDraft({ url: raw, previewUrl: raw });
+        setReviewUrlInput('');
+        setShowReviewUrlInput(false);
+    }, [reviewUrlInput, addReviewImageDraft]);
+
+    const removeReviewImageDraft = useCallback((id: string) => {
+        setReviewImageDrafts(prev => {
+            const target = prev.find(d => d.id === id);
+            if (target?.file) URL.revokeObjectURL(target.previewUrl);
+            return prev.filter(d => d.id !== id);
+        });
+    }, []);
+
+    // Pasting an image anywhere on the page attaches it to the review composer.
+    useEffect(() => {
+        const handlePaste = (e: ClipboardEvent) => {
+            if (!isAuthenticated) return;
+            const items = e.clipboardData?.items;
+            if (!items) return;
+            for (const item of items) {
+                if (item.type.startsWith('image/')) {
+                    const file = item.getAsFile();
+                    if (file) {
+                        e.preventDefault();
+                        if (file.size > MAX_REVIEW_IMAGE_BYTES) {
+                            toast.error('The pasted image is larger than 10MB.');
+                        } else {
+                            addReviewImageDraft({ file, previewUrl: URL.createObjectURL(file) });
+                        }
+                        break;
+                    }
+                }
+            }
+        };
+        window.addEventListener('paste', handlePaste);
+        return () => window.removeEventListener('paste', handlePaste);
+    }, [isAuthenticated, addReviewImageDraft]);
+
     const handleAddComment = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!newComment.trim() || !isAuthenticated) {
@@ -296,18 +451,51 @@ const RecipeDetail = () => {
         setIsSubmittingComment(true);
 
         try {
-            const res = await fetchWithAuth(`${API_BASE}/recipes/${recipe.id}/comments`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ content: newComment, rating: newRating, userId })
-            });
+            const urlDrafts = reviewImageDrafts.filter(d => d.url);
+            const fileDrafts = reviewImageDrafts.filter(d => d.file);
+
+            let res: Response;
+            if (fileDrafts.length > 0) {
+                // Multipart: upload files under the "images" field, and include
+                // any link attachments as a JSON array text field alongside them.
+                const formData = new FormData();
+                formData.append('content', newComment);
+                formData.append('rating', String(newRating));
+                formData.append('userId', userId ?? '');
+                if (urlDrafts.length > 0) {
+                    formData.append('imageUrls', JSON.stringify(urlDrafts.map(d => d.url)));
+                }
+                fileDrafts.forEach(d => formData.append('images', d.file!));
+                res = await fetchWithAuth(`${API_BASE}/recipes/${recipe.id}/comments`, {
+                    method: 'POST',
+                    body: formData
+                });
+            } else {
+                const body: any = { content: newComment, rating: newRating, userId };
+                if (urlDrafts.length > 0) {
+                    body.imageUrls = urlDrafts.map(d => d.url);
+                }
+                res = await fetchWithAuth(`${API_BASE}/recipes/${recipe.id}/comments`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+            }
+
             const result = await res.json();
-            
+
             if (result.status === 'success') {
                 setRecipe({ ...recipe, comments: [result.data, ...recipe.comments] });
                 toast.success("Review posted!");
                 setNewComment('');
                 setNewRating(5);
+                // Clear pending photos (revoke file preview object URLs).
+                reviewImageDrafts.forEach(d => { if (d.file) URL.revokeObjectURL(d.previewUrl); });
+                setReviewImageDrafts([]);
+                setReviewUrlInput('');
+                setShowReviewUrlInput(false);
+            } else {
+                toast.error(result.message || 'Failed to post review.');
             }
         } catch (err) {
             console.error("Failed to post comment", err);
@@ -564,6 +752,16 @@ const RecipeDetail = () => {
                 <div className="absolute top-4 right-4 flex items-center gap-2 z-10">
                     {(isAdmin || (isAuthenticated && user?.id === recipe?.author?.id)) && (
                         <div className="flex gap-2 mr-1">
+                            {recipe?.visibility !== 'PUBLIC' && (
+                                <button
+                                    onClick={handleToggleRecipeSharing}
+                                    disabled={sharingRecipe}
+                                    title={recipe?.visibility === 'HOUSEHOLD' ? 'Make this recipe private' : 'Share this recipe with your household'}
+                                    className="bg-white dark:bg-gray-900/90 backdrop-blur text-gray-800 dark:text-gray-200 px-4 py-2 rounded-xl font-black text-sm hover:bg-white dark:hover:bg-orange-500 transition-all shadow-lg disabled:opacity-50"
+                                >
+                                    {recipe?.visibility === 'HOUSEHOLD' ? '🔒 Make Private' : '🏠 Share to Household'}
+                                </button>
+                            )}
                             <Link to={`/edit-recipe/${recipe.slug}`}>
                                 <button title="Edit Recipe" className="bg-white dark:bg-gray-900/90 backdrop-blur text-gray-800 dark:text-gray-200 px-4 py-2 rounded-xl font-black text-sm hover:bg-white dark:hover:bg-orange-500 transition-all shadow-lg">
                                     ✏️ Edit
@@ -793,6 +991,64 @@ const RecipeDetail = () => {
                     </div>
                 </div>
             )}
+
+            {/* Review Photo Lightbox */}
+            {reviewLightbox && (() => {
+                const reviewComment = recipe?.comments?.find((c: any) => c.id === reviewLightbox.commentId);
+                const images = reviewComment?.images || [];
+                const current = images[reviewLightbox.index];
+                if (!current) return null;
+                return (
+                    <div className="fixed inset-0 z-[110] bg-black/95 backdrop-blur-md flex items-center justify-center p-4 print:hidden" onClick={() => setReviewLightbox(null)}>
+                        <div className="relative max-w-5xl max-h-[90vh] w-full flex items-center justify-center p-2" onClick={(e) => e.stopPropagation()}>
+                            <div className="relative inline-flex items-center justify-center max-w-full max-h-[85vh]">
+                                {/* Close button */}
+                                <button
+                                    onClick={() => setReviewLightbox(null)}
+                                    className="absolute top-3 right-3 text-white bg-black/60 hover:bg-red-600 rounded-full w-10 h-10 flex items-center justify-center font-bold text-lg transition-colors z-30 backdrop-blur-md shadow-lg"
+                                    title="Close"
+                                >
+                                    ✕
+                                </button>
+
+                                {/* Image Counter */}
+                                <div className="absolute top-3 left-3 text-white font-bold text-xs bg-black/60 px-3 py-1.5 rounded-xl backdrop-blur-md z-30 shadow-lg">
+                                    {reviewLightbox.index + 1} / {images.length}
+                                </div>
+
+                                {/* Previous Button */}
+                                {images.length > 1 && (
+                                    <button
+                                        onClick={() => setReviewLightbox({ commentId: reviewLightbox.commentId, index: (reviewLightbox.index - 1 + images.length) % images.length })}
+                                        className="absolute left-3 top-1/2 -translate-y-1/2 text-white bg-black/60 hover:bg-orange-500 rounded-full w-12 h-12 flex items-center justify-center font-black text-2xl transition-all shadow-xl z-30 backdrop-blur-md active:scale-95"
+                                        title="Previous photo"
+                                    >
+                                        ‹
+                                    </button>
+                                )}
+
+                                {/* Main Lightbox Image */}
+                                <img
+                                    src={getNetworkImageUrl(current.url)}
+                                    alt={`Review photo ${reviewLightbox.index + 1}`}
+                                    className="max-w-full max-h-[85vh] object-contain rounded-2xl shadow-2xl"
+                                />
+
+                                {/* Next Button */}
+                                {images.length > 1 && (
+                                    <button
+                                        onClick={() => setReviewLightbox({ commentId: reviewLightbox.commentId, index: (reviewLightbox.index + 1) % images.length })}
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-white bg-black/60 hover:bg-orange-500 rounded-full w-12 h-12 flex items-center justify-center font-black text-2xl transition-all shadow-xl z-30 backdrop-blur-md active:scale-95"
+                                        title="Next photo"
+                                    >
+                                        ›
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
 
             {/* Main Content Grid */}
             <div className="grid lg:grid-cols-3 gap-8 md:gap-12 print:block print:space-y-6 clear-both">
@@ -1069,6 +1325,80 @@ const RecipeDetail = () => {
                                         ))}
                                     </div>
                                 </div>
+
+                                {/* Attachment controls: attach photos or add by URL (left of composer) */}
+                                <div className="flex items-center justify-between mb-3">
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => reviewFileInputRef.current?.click()}
+                                            disabled={reviewImageDrafts.length >= MAX_REVIEW_IMAGES}
+                                            title="Attach photos"
+                                            className="w-10 h-10 flex items-center justify-center rounded-xl border border-gray-200 dark:border-gray-800 text-gray-500 dark:text-gray-400 hover:border-orange-400 hover:text-orange-500 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                                        >
+                                            <Paperclip size={18} />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowReviewUrlInput(v => !v)}
+                                            title="Add photo from URL"
+                                            className={`w-10 h-10 flex items-center justify-center rounded-xl border transition-all ${showReviewUrlInput ? 'border-orange-400 text-orange-500 bg-orange-50 dark:bg-orange-500/10' : 'border-gray-200 dark:border-gray-800 text-gray-500 dark:text-gray-400 hover:border-orange-400 hover:text-orange-500'}`}
+                                        >
+                                            <Link2 size={18} />
+                                        </button>
+                                    </div>
+                                    <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">
+                                        {reviewImageDrafts.length}/{MAX_REVIEW_IMAGES} photos
+                                    </span>
+                                </div>
+                                <input
+                                    ref={reviewFileInputRef}
+                                    type="file"
+                                    accept="image/*"
+                                    multiple
+                                    className="hidden"
+                                    onChange={handleReviewFileSelect}
+                                />
+                                {showReviewUrlInput && (
+                                    <div className="flex gap-2 mb-3">
+                                        <input
+                                            type="url"
+                                            value={reviewUrlInput}
+                                            onChange={(e) => setReviewUrlInput(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter') { e.preventDefault(); handleAddReviewUrl(); }
+                                            }}
+                                            placeholder="https://example.com/photo.jpg"
+                                            className="flex-1 p-3 bg-gray-50 dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-900 outline-none focus:border-orange-400 transition-all text-sm"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={handleAddReviewUrl}
+                                            className="px-4 rounded-xl bg-gray-900 dark:bg-gray-700 text-white font-bold text-sm hover:bg-black transition-all"
+                                        >
+                                            Add
+                                        </button>
+                                    </div>
+                                )}
+                                {reviewImageDrafts.length > 0 && (
+                                    <div className="flex flex-wrap gap-2 mb-4">
+                                        {/* Preview order mirrors submission: link photos first, then files. */}
+                                        {[...reviewImageDrafts.filter(d => d.url), ...reviewImageDrafts.filter(d => d.file)].map(draft => (
+                                            <div key={draft.id} className="relative w-20 h-20 rounded-xl overflow-hidden border border-gray-200 dark:border-gray-800 group">
+                                                <img src={draft.previewUrl} alt="Photo attachment preview" className="w-full h-full object-cover" />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => removeReviewImageDraft(draft.id)}
+                                                    className="absolute top-1 right-1 w-5 h-5 flex items-center justify-center bg-black/60 hover:bg-red-600 text-white rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
+                                                    title="Remove photo"
+                                                >
+                                                    <X size={12} />
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+
                                 <textarea
                                     value={newComment}
                                     onChange={(e) => setNewComment(e.target.value)}
@@ -1117,6 +1447,23 @@ const RecipeDetail = () => {
                                             )}
                                         </div>
                                         <p className="text-gray-700 dark:text-gray-300 leading-relaxed font-medium">{comment.content}</p>
+                                        {Array.isArray(comment.images) && comment.images.length > 0 && (
+                                            <div className="mt-4 flex flex-wrap gap-2">
+                                                {comment.images.map((img: any, imgIdx: number) => (
+                                                    <button
+                                                        key={img.id ?? imgIdx}
+                                                        type="button"
+                                                        onClick={() => setReviewLightbox({ commentId: comment.id, index: imgIdx })}
+                                                        className="group relative h-24 w-24 sm:h-28 sm:w-28 rounded-2xl overflow-hidden border-2 border-gray-200 dark:border-gray-700 hover:border-orange-500 transition-all shadow-sm active:scale-95"
+                                                    >
+                                                        <img src={getNetworkImageUrl(img.url)} alt={`Review photo ${imgIdx + 1}`} className="w-full h-full object-cover group-hover:scale-105 transition-transform" loading="lazy" />
+                                                        <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                                                            <span className="text-white text-xs font-bold bg-black/60 px-2 py-1 rounded-lg backdrop-blur">🔍 View</span>
+                                                        </div>
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        )}
                                     </div>
                                 ))}
                             </div>

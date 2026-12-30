@@ -12,7 +12,8 @@ export const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
         headers.set('Authorization', `Bearer ${token}`);
     }
 
-    if (!headers.has('Content-Type')) {
+    // Let the browser set the Content-Type (with multipart boundary) for FormData uploads
+    if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
         headers.set('Content-Type', 'application/json');
     }
 

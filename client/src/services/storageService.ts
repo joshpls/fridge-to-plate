@@ -1,8 +1,7 @@
-import type { ShoppingListItem, TaxonomyData } from "../models/Recipe";
+import type { TaxonomyData } from "../models/Recipe";
 
 // Keys for our storage domains
 const KEYS = {
-    SHOPPING: 'f2p_shopping_list',
     TAXONOMY: 'f2p_taxonomy_cache',
     PANTRY: 'f2p_pantry_cache',
     FILTERBAR: 'f2p_discovery_filters',
@@ -10,69 +9,6 @@ const KEYS = {
 };
 
 export const storageService = {
-    /**
-     * PERSISTENT STORAGE (LocalStorage)
-     */
-    shopping: {
-        get: (): ShoppingListItem[] => {
-            const data = localStorage.getItem(KEYS.SHOPPING);
-            return data ? JSON.parse(data) : [];
-        },
-
-        save: (list: ShoppingListItem[]) => {
-            localStorage.setItem(KEYS.SHOPPING, JSON.stringify(list));
-            window.dispatchEvent(new Event('shoppingListUpdated'));
-        },
-
-        addItems: (newItems: { ingredientId: string; name: string; quantity: string, unit: string, unitId: string | null }[]) => {
-            const currentList = storageService.shopping.get();
-            const updatedList = [...currentList];
-
-            newItems.forEach(newItem => {
-                const exists = updatedList.find(i => i.ingredientId === newItem.ingredientId);
-                if (!exists) {
-                    updatedList.push({ ...newItem, bought: false });
-                }
-            });
-
-            storageService.shopping.save(updatedList);
-        },
-
-        updateItem: (item: ShoppingListItem) => {
-            const list = storageService.shopping.get();
-            const index = list.findIndex(i => i.ingredientId === item.ingredientId);
-            
-            if (index >= 0) {
-                list[index] = item;
-            } else {
-                list.push(item);
-            }
-
-            localStorage.setItem(KEYS.SHOPPING, JSON.stringify(list));
-            window.dispatchEvent(new Event('shoppingListUpdated'));
-        },
-
-        toggleBought: (ingredientId: string) => {
-            const list = storageService.shopping.get();
-            const updatedList = list.map(item =>
-                item.ingredientId === ingredientId
-                    ? { ...item, bought: !item.bought }
-                    : item
-            );
-            storageService.shopping.save(updatedList);
-        },
-
-        removeItem: (ingredientId: string) => {
-            const list = storageService.shopping.get().filter(i => i.ingredientId !== ingredientId);
-            storageService.shopping.save(list);
-        },
-
-        clear: () => {
-            localStorage.removeItem(KEYS.SHOPPING);
-            window.dispatchEvent(new Event('shoppingListUpdated'));
-        }
-    },
-
     /**
      * TRANSIENT CACHE (SessionStorage)
      * For API responses that stay the same during a single visit.

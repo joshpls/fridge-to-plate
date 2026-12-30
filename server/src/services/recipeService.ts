@@ -1,5 +1,6 @@
 import { prisma } from '../config/db.js';
 import { mapRecipeToDto, generateUniqueSlug } from '../utils/helperFunctions.js';
+import { logActivity } from './activityService.js';
 
 const userProfileSelect = {
     select: { id: true, email: true, firstName: true, lastName: true, alias: true }
@@ -17,8 +18,27 @@ const recipeIncludes = (userId: string) => ({
     include: { ingredient: true, unit: true, modifier: true }
   },
   comments: {
-    include: { user: userProfileSelect },
+    include: { user: userProfileSelect, images: { orderBy: { order: 'asc' as const } } },
     orderBy: { createdAt: 'desc' as const }
+  }
+});
+
+// Cookbook cards + RecipeModal need ingredients, tags, rating average, and
+// favorite state — not comment bodies/users/images or the recipe image array.
+const cookbookRecipeIncludes = (userId: string) => ({
+  author: userProfileSelect,
+  category: true,
+  subcategory: true,
+  tags: true,
+  favorites: { where: { userId }, select: { userId: true } },
+  comments: { select: { rating: true } },
+  ingredients: {
+    orderBy: { order: 'asc' as const },
+    include: {
+      ingredient: { select: { name: true, subGroupId: true, isDefaultStaple: true } },
+      unit: { select: { id: true, name: true, abbreviation: true } },
+      modifier: { select: { name: true } }
+    }
   }
 });
 
@@ -33,7 +53,7 @@ const fallbackIncludes = {
         include: { ingredient: true, unit: true, modifier: true }
     },
     comments: {
-        include: { user: userProfileSelect },
+        include: { user: userProfileSelect, images: { orderBy: { order: 'asc' as const } } },
         orderBy: { createdAt: 'desc' as const }
     }
 };
@@ -68,7 +88,7 @@ export const createRecipe = async (userId: string, activeHouseholdId: string, da
     
         const mainImageUrl = data.imageUrl || (data.images?.find((img: any) => img.isMain)?.url) || data.images?.[0]?.url || null;
 
-        return await tx.recipe.create({
+        const created = await tx.recipe.create({
           data: {
             name: data.name,
             slug: generateUniqueSlug(data.name),
@@ -110,10 +130,22 @@ export const createRecipe = async (userId: string, activeHouseholdId: string, da
             }
           }
         });
+
+        if (data.visibility === 'HOUSEHOLD' && activeHouseholdId) {
+          await logActivity(tx, activeHouseholdId, userId, 'RECIPE_SHARED', { recipeId: created.id, recipeName: created.name, slug: created.slug });
+        }
+
+        return created;
       });
 };
 
-export const updateRecipe = async (recipeId: string, userId: string, data: any, userRole: string) => {
+export const updateRecipe = async (
+  recipeId: string,
+  userId: string,
+  data: any,
+  userRole: string,
+  activeHouseholdId?: string
+) => {
     return await prisma.$transaction(async (tx) => {
         const existingRecipe = await tx.recipe.findUnique({ where: { id: recipeId } });
         if (!existingRecipe || (existingRecipe.authorId !== userId && !['ADMIN', 'ROOT'].includes(userRole))) {
@@ -127,7 +159,7 @@ export const updateRecipe = async (recipeId: string, userId: string, data: any, 
     
         const mainImageUrl = data.imageUrl || (data.images?.find((img: any) => img.isMain)?.url) || data.images?.[0]?.url || null;
 
-        return await tx.recipe.update({
+        const updated = await tx.recipe.update({
           where: { id: recipeId },
           data: {
             name: data.name,
@@ -144,6 +176,9 @@ export const updateRecipe = async (recipeId: string, userId: string, data: any, 
             sourceName: data.sourceName || null,
             sourceUrl: data.sourceUrl || null,
             visibility: data.visibility || existingRecipe.visibility,
+            ...(data.visibility === 'HOUSEHOLD' && activeHouseholdId
+              ? { household: { connect: { id: activeHouseholdId } } }
+              : {}),
             category: { connect: { id: data.categoryId } },
             subcategory: data.subcategoryId ? { connect: { id: data.subcategoryId } } : { disconnect: true },
             tags: { set: data.tagIds?.map((id: string) => ({ id })) || [] },
@@ -167,7 +202,66 @@ export const updateRecipe = async (recipeId: string, userId: string, data: any, 
             }
           }
         });
+
+        const finalVisibility = data.visibility || existingRecipe.visibility;
+        if (activeHouseholdId) {
+          if (finalVisibility === 'HOUSEHOLD' && existingRecipe.visibility !== 'HOUSEHOLD') {
+            await logActivity(tx, activeHouseholdId, userId, 'RECIPE_SHARED', { recipeId: updated.id, recipeName: updated.name, slug: updated.slug });
+          }
+          if (finalVisibility === 'PRIVATE' && existingRecipe.visibility === 'HOUSEHOLD') {
+            await logActivity(tx, activeHouseholdId, userId, 'RECIPE_PRIVATE', { recipeId: updated.id, recipeName: updated.name, slug: updated.slug });
+          }
+        }
+
+        return updated;
       });
+};
+
+export const updateRecipeVisibility = async (
+  recipeId: string,
+  userId: string,
+  userRole: string,
+  visibility: string,
+  activeHouseholdId: string
+) => {
+  if (!['PRIVATE', 'HOUSEHOLD'].includes(visibility)) {
+    throw new Error('Visibility can only be set to PRIVATE or HOUSEHOLD here.');
+  }
+
+  const existingRecipe = await prisma.recipe.findUnique({
+    where: { id: recipeId },
+    select: { id: true, authorId: true, visibility: true, householdId: true }
+  });
+
+  if (!existingRecipe || (existingRecipe.authorId !== userId && !['ADMIN', 'ROOT'].includes(userRole))) {
+    throw new Error('Unauthorized or Recipe not found.');
+  }
+
+  const data: any = { visibility };
+  if (visibility === 'HOUSEHOLD') {
+    data.householdId = activeHouseholdId;
+  }
+
+  const updated = await prisma.recipe.update({
+    where: { id: recipeId },
+    data,
+    select: { id: true, slug: true, name: true, visibility: true, householdId: true }
+  });
+
+  if (visibility !== existingRecipe.visibility) {
+    const householdForLog = visibility === 'HOUSEHOLD' ? activeHouseholdId : (existingRecipe.householdId || activeHouseholdId);
+    if (householdForLog) {
+      await logActivity(
+        prisma,
+        householdForLog,
+        userId,
+        visibility === 'HOUSEHOLD' ? 'RECIPE_SHARED' : 'RECIPE_PRIVATE',
+        { recipeId: updated.id, recipeName: updated.name, slug: updated.slug }
+      );
+    }
+  }
+
+  return updated;
 };
 
 export const deleteRecipe = async (recipeId: string, userId: string, userRole: string) => {
@@ -308,7 +402,7 @@ export const getRecipeBySlug = async (slug: string, userId?: string, activeHouse
         ingredients: { orderBy: { order: 'asc' }, include: { ingredient: true, unit: true, modifier: true } },
         category: true, subcategory: true, tags: true, author: userProfileSelect,
         images: { orderBy: { order: 'asc' } },
-        comments: { include: { user: userProfileSelect }, orderBy: { createdAt: 'desc' } },
+        comments: { include: { user: userProfileSelect, images: { orderBy: { order: 'asc' as const } } }, orderBy: { createdAt: 'desc' } },
         favorites: { where: { userId } }
       }
     }),
@@ -348,7 +442,8 @@ export const getFavoriteRecipes = async (userId: string, activeHouseholdId?: str
   const [recipes, context] = await Promise.all([
     prisma.recipe.findMany({
       where: { favorites: { some: { userId } } },
-      include: recipeIncludes(userId)
+      include: cookbookRecipeIncludes(userId),
+      orderBy: { createdAt: 'desc' }
     }),
     getUserHouseholdContext(activeHouseholdId)
   ]);
@@ -360,7 +455,7 @@ export const getAuthoredRecipes = async (userId: string, activeHouseholdId?: str
   const [recipes, context] = await Promise.all([
     prisma.recipe.findMany({
       where: { authorId: userId },
-      include: recipeIncludes(userId),
+      include: cookbookRecipeIncludes(userId),
       orderBy: { createdAt: 'desc' }
     }),
     getUserHouseholdContext(activeHouseholdId)
@@ -369,14 +464,14 @@ export const getAuthoredRecipes = async (userId: string, activeHouseholdId?: str
   return recipes.map((recipe: any) => mapRecipeToDto(recipe, context.pantryIds, context.pantrySubGroups, context.householdStapleIds));
 };
 
-export const toggleRecipeFavorite = async (userId: string, activeHouseholdId: string, recipeSlug: string) => {
+export const toggleRecipeFavorite = async (userId: string, recipeSlug: string) => {
     const recipe = await prisma.recipe.findUnique({ where: { slug: recipeSlug }, select: { id: true } });
     if (!recipe) throw new Error('Recipe not found');
-  
+
     const existingFavorite = await prisma.favorite.findUnique({
       where: { userId_recipeId: { userId, recipeId: recipe.id } },
     });
-  
+
     if (existingFavorite) {
       await prisma.favorite.delete({
         where: { userId_recipeId: { userId, recipeId: recipe.id } },
@@ -384,10 +479,9 @@ export const toggleRecipeFavorite = async (userId: string, activeHouseholdId: st
       return { favorited: false };
     } else {
       await prisma.favorite.create({
-        data: { 
-          userId, 
-          recipeId: recipe.id,
-          householdId: activeHouseholdId
+        data: {
+          userId,
+          recipeId: recipe.id
         },
       });
       return { favorited: true };

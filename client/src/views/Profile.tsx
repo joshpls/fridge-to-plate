@@ -1,15 +1,55 @@
 // src/pages/Profile.tsx
 import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { usePwa } from '../context/PwaContext';
 import { toast } from 'react-hot-toast';
-import { User, Moon, Flame, KeyRound, Users, Volume2, Scale } from 'lucide-react';
+import { User, Moon, Flame, KeyRound, Volume2, Scale, Download, Share, X } from 'lucide-react';
 import { API_BASE } from '../utils/apiConfig';
 import { fetchWithAuth } from '../utils/apiClient';
-import { HouseholdManager } from '../components/Household/HouseholdManager';
+
+const INSTALL_GUIDE_COPY = {
+    'ios-safari': {
+        title: 'Install on iPhone (Safari)',
+        steps: [
+            'Tap the Share button at the bottom of Safari.',
+            'Scroll down and tap Add to Home Screen.',
+            'Tap Add in the top-right corner to confirm.',
+        ],
+    },
+    'ios-other': {
+        title: 'Install on iPhone',
+        steps: [
+            'Open the browser Share / menu options.',
+            'Tap Add to Home Screen (if unavailable, open this page in Safari first).',
+        ],
+    },
+    'firefox-android': {
+        title: 'Install on Android (Firefox)',
+        steps: [
+            'Open the Firefox menu (⋮ or bottom menu).',
+            'Tap Install or Add to Home Screen.',
+        ],
+    },
+    generic: {
+        title: 'Install Fridge 2 Plate',
+        steps: [
+            'Open your browser menu.',
+            'Select Install app or Add to Home Screen.',
+        ],
+    },
+} as const;
 
 const Profile = () => {
     const { user, updateUserParams } = useAuth();
-    
+    const {
+        canShowInstallSection,
+        hasNativePrompt,
+        guideType,
+        showInstructions,
+        setShowInstructions,
+        triggerInstall,
+    } = usePwa();
+
     // States for different sections
     const [loadingProfile, setLoadingProfile] = useState(false);
     const [loadingPrefs, setLoadingPrefs] = useState(false);
@@ -30,7 +70,6 @@ const Profile = () => {
             });
             
             if (user.preferences) {
-                // Parse if it comes back as string, otherwise use directly
                 const p = typeof user.preferences === 'string' ? JSON.parse(user.preferences) : user.preferences;
                 setPrefsData({
                     darkMode: p.darkMode || false,
@@ -127,6 +166,8 @@ const Profile = () => {
         </button>
     );
 
+    const activeGuide = INSTALL_GUIDE_COPY[guideType];
+
     return (
         <div className="max-w-4xl mx-auto p-4 sm:p-6 pb-24">
             <header className="mb-10 border-b border-gray-100 dark:border-gray-800/50 pb-8">
@@ -136,6 +177,37 @@ const Profile = () => {
 
             <div className="space-y-8">
                 
+                {/* MOBILE-ONLY INSTALL APP CARD */}
+                {canShowInstallSection && (
+                    <section className="bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800/50 rounded-3xl p-6 sm:p-8 shadow-sm">
+                        <div className="flex items-center gap-3 mb-6 border-b border-gray-50 dark:border-gray-800/50 pb-4">
+                            <div className="bg-orange-50 dark:bg-orange-500/10 text-orange-600 dark:text-orange-400 p-2 rounded-xl">
+                                <Download size={20} />
+                            </div>
+                            <h2 className="text-xl font-black text-gray-900 dark:text-white">Install App</h2>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-gray-50 dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-800/50">
+                            <div>
+                                <h3 className="font-bold text-gray-900 dark:text-white">Get Fridge 2 Plate on your home screen</h3>
+                                <p className="text-sm text-gray-500 dark:text-gray-400 font-medium mt-1">
+                                    {hasNativePrompt
+                                        ? 'Install for faster access and a full-screen cooking experience.'
+                                        : 'Add the app directly from your mobile browser in a couple of taps.'}
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={triggerInstall}
+                                className="bg-gray-900 text-white px-6 py-2.5 rounded-xl font-bold hover:bg-orange-600 transition-all active:scale-95 text-sm shrink-0 flex items-center justify-center gap-2"
+                            >
+                                <Download size={16} />
+                                {hasNativePrompt ? 'Install App' : 'How to Install'}
+                            </button>
+                        </div>
+                    </section>
+                )}
+
                 {/* IDENTITY CARD */}
                 <section className="bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800/50 rounded-3xl p-6 sm:p-8 shadow-sm">
                     <div className="flex items-center gap-3 mb-6 border-b border-gray-50 pb-4">
@@ -207,11 +279,9 @@ const Profile = () => {
                             <Toggle checked={prefsData.autoTTS} onChange={(val) => setPrefsData({...prefsData, autoTTS: val})} />
                         </div>
 
-                        {/* <div className="flex items-center justify-between p-4 bg-gray-50 dark:bg-gray-800/50 rounded-2xl border border-gray-100 dark:border-gray-800"> */}
                         <div className="flex items-center justify-between p-4 bg-gray-50 dark:bg-gray-800/50 rounded-2xl border border-gray-100 dark:border-gray-800 opacity-50 cursor-not-allowed select-none">
                             <div>
                                 <h3 className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                                    {/*<User size={16} className="text-blue-500"/> Assistant Voice*/}
                                     <User size={16} className="text-gray-400 dark:text-gray-500" /> Assistant Voice
                                 </h3>
                                 <p className="text-sm text-gray-500 font-medium">Choose your preferred voice for Cook Mode (if applicable).</p>
@@ -219,7 +289,6 @@ const Profile = () => {
                             <select
                                 value={prefsData.ttsVoice}
                                 onChange={(e) => setPrefsData({ ...prefsData, ttsVoice: e.target.value })}
-                                //className="px-4 py-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl font-bold outline-none focus:border-orange-500 text-gray-700 dark:text-gray-300 cursor-pointer"
                                 className="px-4 py-2.5 bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl font-bold outline-none text-gray-400 dark:text-gray-500 cursor-not-allowed"
                                 disabled
                             >
@@ -250,19 +319,6 @@ const Profile = () => {
                             </button>
                         </div>
                     </form>
-                </section>
-
-                {/* --- HOUSEHOLD SECTION --- */}
-                <section className="bg-white dark:bg-gray-900 rounded-3xl p-6 md:p-8 shadow-sm border border-gray-100 dark:border-gray-800/50">
-                    <div className="flex items-center gap-3 mb-6 border-b border-gray-50 pb-4">
-                        <div className="p-2 bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-xl">
-                            <Users size={20} />
-                        </div>
-
-                        <h2 className="text-xl font-black text-gray-900 dark:text-white uppercase tracking-wider">Household</h2>
-                    </div>
-                    
-                    <HouseholdManager />
                 </section>
 
                 {/* SECURITY CARD */}
@@ -298,6 +354,52 @@ const Profile = () => {
                 </section>
 
             </div>
+
+            {/* INSTALL INSTRUCTIONS MODAL (iOS / Firefox / Fallback) */}
+            {showInstructions && (
+                <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+                    <div className="w-full max-w-md bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 rounded-3xl p-6 shadow-xl">
+                        <div className="flex items-center justify-between mb-4">
+                            <div className="flex items-center gap-3">
+                                <div className="bg-orange-50 dark:bg-orange-500/10 text-orange-600 dark:text-orange-400 p-2 rounded-xl">
+                                    {guideType === 'ios-safari' ? <Share size={18} /> : <Download size={18} />}
+                                </div>
+                                <h3 className="text-lg font-black text-gray-900 dark:text-white">{activeGuide.title}</h3>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setShowInstructions(false)}
+                                className="p-2 rounded-xl text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                                aria-label="Close"
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <ol className="space-y-3 my-4">
+                            {activeGuide.steps.map((step, idx) => (
+                                <li
+                                    key={idx}
+                                    className="flex items-start gap-3 p-3 bg-gray-50 dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-800/50 text-sm font-medium text-gray-700 dark:text-gray-200"
+                                >
+                                    <span className="w-6 h-6 rounded-full bg-orange-500 text-white text-xs font-black flex items-center justify-center shrink-0">
+                                        {idx + 1}
+                                    </span>
+                                    <span>{step}</span>
+                                </li>
+                            ))}
+                        </ol>
+
+                        <button
+                            type="button"
+                            onClick={() => setShowInstructions(false)}
+                            className="w-full mt-2 bg-gray-900 text-white px-6 py-2.5 rounded-xl font-bold hover:bg-orange-600 transition-all active:scale-95 text-sm"
+                        >
+                            Got it
+                        </button>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };

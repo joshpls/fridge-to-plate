@@ -71,14 +71,15 @@ export const dehydrateIngredients = (uiIngredients: any[]) => {
 };
 
 /**
- * Validates if a string is a valid partial or complete quantity 
- * (Whole number, float, or fraction).
+ * Validates if a string is a valid partial or complete quantity
+ * (Whole number, float, fraction, or mixed number).
+ * Used by QuantityInput to keep typing (onKeyDown/onChange) in sync.
  */
 export const isValidQuantityInput = (value: string): boolean => {
-    // Allows empty string (clearing input), digits, 
-    // and at most one '.' or '/' but not both.
-    const regex = /^[0-9]*[./]?[0-9]*$/;
-    return regex.test(value);
+    // Plain decimals/integers, including a leading '.' (e.g. "", ".5", "5.", "5.5").
+    // Fractions ("1/", "1/2") and mixed numbers ("1 ", "1 1/", "1 1/2").
+    // Transient states while typing (e.g. "5.", "1/") are accepted on purpose.
+    return /^\d*(?:\.\d*)?$|^\d+\s\d*\/?\d*$|^\d+\/\d*$/.test(value);
 };
 
 export const formatDecimalToQuantity = (val: number | string | undefined | null): string => {

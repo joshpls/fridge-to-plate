@@ -11,7 +11,9 @@
     "build:server": "cd server && npm run build",
     "build:client": "cd client && npm run build",
     "start": "cd server && npm start",
-    "dev": "concurrently \"npm run start:server\" \"npm run start:client\""
+    "dev": "concurrently \"npm run start:server\" \"npm run start:client\"",
+    "test:local:api": "cd server && HOST=127.0.0.1 PORT=5050 npm run dev",
+    "test:local:web": "cd client && npx vite --host 127.0.0.1 --port 5175"
   },
   "keywords": [],
   "author": "",

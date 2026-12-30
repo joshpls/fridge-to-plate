@@ -1,5 +1,11 @@
 import { prisma } from '../config/db.js';
 import crypto from 'crypto';
+import { logActivity } from './activityService.js';
+
+export { getHouseholdActivity } from './activityService.js';
+
+// Product constraint: a household holds at most this many members.
+export const MAX_HOUSEHOLD_SIZE = 6;
 
 // --- Safe Removal & Ownership Transfer ---
 const safelyRemoveUserFromHousehold = async (tx: any, userId: string, householdId: string) => {
@@ -38,12 +44,6 @@ const migrateUserContent = async (tx: any, userId: string, newHouseholdId: strin
         where: { authorId: userId },
         data: { householdId: newHouseholdId }
     });
-
-    // Move all of their favorites to the new household scope
-    await tx.favorite.updateMany({
-        where: { userId: userId },
-        data: { householdId: newHouseholdId }
-    });
 };
 
 const assignFallbackHousehold = async (tx: any, user: any) => {
@@ -72,6 +72,34 @@ export const getHouseholdDetails = async (householdId: string) => {
     });
 };
 
+export const getMyHouseholds = async (userId: string) => {
+    return await prisma.householdMember.findMany({
+        where: { userId },
+        include: { household: { select: { id: true, name: true } } },
+        orderBy: { joinedAt: 'asc' }
+    });
+};
+
+export const createHousehold = async (userId: string, rawName: string) => {
+    const name = (rawName || '').trim();
+    if (!name) throw new Error('Household name is required.');
+    if (name.length > 60) throw new Error('Household name must be 60 characters or fewer.');
+
+    return await prisma.$transaction(async (tx) => {
+        const household = await tx.household.create({
+            data: { name }
+        });
+
+        await tx.householdMember.create({
+            data: { userId, householdId: household.id, role: 'OWNER' }
+        });
+
+        await logActivity(tx, household.id, userId, 'HOUSEHOLD_CREATED', { name });
+
+        return household;
+    });
+};
+
 export const toggleMemberRole = async (ownerId: string, householdId: string, targetUserId: string) => {
     return await prisma.$transaction(async (tx) => {
         // Verify the requester is the OWNER of this household
@@ -85,7 +113,8 @@ export const toggleMemberRole = async (ownerId: string, householdId: string, tar
 
         // Find the target user's membership record
         const targetMember = await tx.householdMember.findUnique({
-            where: { userId_householdId: { userId: targetUserId, householdId } }
+            where: { userId_householdId: { userId: targetUserId, householdId } },
+            include: { user: { select: { id: true, alias: true, firstName: true, email: true } } }
         });
 
         if (!targetMember) throw new Error("Target user is not in this household");
@@ -97,14 +126,23 @@ export const toggleMemberRole = async (ownerId: string, householdId: string, tar
             data: { role: targetMember.role === 'MEMBER' ? 'ADMIN' : 'MEMBER' }
         });
 
+        await logActivity(tx, householdId, ownerId, 'ROLE_CHANGED', {
+            targetUserId,
+            targetName: targetMember.user?.alias || targetUserId,
+            role: targetMember.role === 'MEMBER' ? 'ADMIN' : 'MEMBER'
+        });
+
         return true;
     });
 };
 
-export const createInvite = async (householdId: string, email: string) => {
-    if (!email) throw new Error("An email address is required to send an invitation.");
+export const createInvite = async (householdId: string, email: string, actorId: string) => {
+    if (!email || !email.trim()) throw new Error("An email address is required to send an invitation.");
 
-    const existingUser = await prisma.user.findUnique({ where: { email } });
+    // Normalize on write so lookups and storage are consistent regardless of input casing
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const existingUser = await prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (existingUser) {
         const isMember = await prisma.householdMember.findUnique({
             where: { userId_householdId: { userId: existingUser.id, householdId } }
@@ -112,9 +150,20 @@ export const createInvite = async (householdId: string, email: string) => {
         if (isMember) throw new Error("User is already in this household.");
     }
 
-    // Deduplication check
+    // Capacity guard: block new invites once the household is full
+    const memberCount = await prisma.householdMember.count({ where: { householdId } });
+    if (memberCount >= MAX_HOUSEHOLD_SIZE) {
+        throw new Error(`This household is full (maximum ${MAX_HOUSEHOLD_SIZE} members).`);
+    }
+
+    // Deduplication check (case-insensitive so legacy mixed-case invites are still caught)
     const existingInvite = await prisma.householdInvite.findFirst({
-        where: { householdId, email, status: 'PENDING', expiresAt: { gt: new Date() } }
+        where: {
+            householdId,
+            email: { equals: normalizedEmail, mode: 'insensitive' },
+            status: 'PENDING',
+            expiresAt: { gt: new Date() }
+        }
     });
     if (existingInvite) return existingInvite; 
 
@@ -124,9 +173,10 @@ export const createInvite = async (householdId: string, email: string) => {
 
     // Save with the mandatory email
     const invite = await prisma.householdInvite.create({
-        data: { householdId, email, token, expiresAt, status: 'PENDING' }
+        data: { householdId, email: normalizedEmail, token, expiresAt, status: 'PENDING' }
     });
 
+    await logActivity(prisma, householdId, actorId, 'INVITE_SENT', { email: normalizedEmail });
     return invite;
 };
 
@@ -141,18 +191,42 @@ export const acceptInvite = async (userId: string, token: string) => {
         const user = await tx.user.findUnique({ where: { id: userId } });
         if (!user) throw new Error("User not found.");
 
-        // Verify the logged-in user matches the invited email
+        // Verify the logged-in user matches the invited email (case-insensitive)
         if (user.email.toLowerCase() !== invite.email.toLowerCase()) {
             throw new Error(`This invitation was sent to ${invite.email}. Please log in with that account.`);
         }
 
-        if (user.activeHouseholdId) {
-            await safelyRemoveUserFromHousehold(tx, userId, user.activeHouseholdId);
+        // Joining is additive: the user keeps existing household memberships and content.
+        // If they are already a member of the invited household, just consume the invite and switch to it.
+        const existingMembership = await tx.householdMember.findUnique({
+            where: { userId_householdId: { userId, householdId: invite.householdId } }
+        });
+
+        if (existingMembership) {
+            await tx.householdInvite.update({
+                where: { id: invite.id },
+                data: { status: 'ACCEPTED' }
+            });
+
+            await tx.user.update({
+                where: { id: userId },
+                data: { activeHouseholdId: invite.householdId }
+            });
+
+            return { householdId: invite.householdId };
+        }
+
+        // Capacity guard: joining adds a member, so block when the household is full
+        const memberCount = await tx.householdMember.count({ where: { householdId: invite.householdId } });
+        if (memberCount >= MAX_HOUSEHOLD_SIZE) {
+            throw new Error(`This household is full (maximum ${MAX_HOUSEHOLD_SIZE} members).`);
         }
 
         await tx.householdMember.create({
             data: { userId, householdId: invite.householdId, role: 'MEMBER' }
         });
+
+        await logActivity(tx, invite.householdId, userId, 'MEMBER_JOINED', {});
 
         await tx.householdInvite.update({
             where: { id: invite.id },
@@ -163,8 +237,6 @@ export const acceptInvite = async (userId: string, token: string) => {
             where: { id: userId },
             data: { activeHouseholdId: invite.householdId }
         });
-
-        await migrateUserContent(tx, userId, invite.householdId);
 
         return { householdId: invite.householdId };
     });
@@ -193,10 +265,13 @@ export const updateHouseholdName = async (householdId: string, userId: string, n
         throw new Error("Only an Owner or Admin can change the household name.");
     }
 
-    return await prisma.household.update({
+    const updated = await prisma.household.update({
         where: { id: householdId },
         data: { name: newName }
     });
+
+    await logActivity(prisma, householdId, userId, 'HOUSEHOLD_RENAMED', { name: newName });
+    return updated;
 };
 
 export const leaveHousehold = async (userId: string, householdId: string) => {
@@ -210,6 +285,7 @@ export const leaveHousehold = async (userId: string, householdId: string) => {
         }
 
         await safelyRemoveUserFromHousehold(tx, userId, householdId);
+        await logActivity(tx, householdId, userId, 'MEMBER_LEFT', {});
         const fallback = await assignFallbackHousehold(tx, user);
 
         await migrateUserContent(tx, userId, fallback.id);
@@ -232,6 +308,10 @@ export const removeMember = async (adminId: string, householdId: string, targetU
         if (!targetUser) throw new Error("Target user not found");
 
         await safelyRemoveUserFromHousehold(tx, targetUserId, householdId);
+        await logActivity(tx, householdId, adminId, 'MEMBER_REMOVED', {
+            targetUserId,
+            targetName: targetUser.alias || targetUser.firstName || targetUser.email
+        });
         const fallback = await assignFallbackHousehold(tx, targetUser);
 
         await migrateUserContent(tx, targetUserId, fallback.id);
@@ -242,14 +322,15 @@ export const removeMember = async (adminId: string, householdId: string, targetU
 
 export const getUserInboundInvites = async (email: string) => {
     return await prisma.householdInvite.findMany({
-        where: { email, status: 'PENDING', expiresAt: { gt: new Date() } },
+        // Case-insensitive so legacy mixed-case pending invites still show up
+        where: { email: { equals: email, mode: 'insensitive' }, status: 'PENDING', expiresAt: { gt: new Date() } },
         include: { household: { select: { name: true } } }
     });
 };
 
 export const rejectInvite = async (inviteId: string, email: string) => {
     const invite = await prisma.householdInvite.findUnique({ where: { id: inviteId } });
-    if (!invite || invite.email !== email) throw new Error("Unauthorized");
+    if (!invite || invite.email.toLowerCase() !== email.toLowerCase()) throw new Error("Unauthorized");
 
     return await prisma.householdInvite.update({
         where: { id: inviteId },
@@ -266,7 +347,11 @@ export const getHouseholdStaples = async (householdId: string) => {
     return staples.map(s => s.ingredientId);
 };
 
-export const toggleHouseholdStaple = async (householdId: string, ingredientId: string) => {
+export const toggleHouseholdStaple = async (householdId: string, ingredientId: string, actorId: string) => {
+    // Fetch ingredient name once for activity metadata
+    const ingredient = await prisma.ingredient.findUnique({ where: { id: ingredientId }, select: { name: true } });
+    const meta = { ingredientId, ingredientName: ingredient?.name || 'Ingredient' };
+
     // Check if the staple already exists
     const existing = await prisma.householdStaple.findUnique({
         where: {
@@ -278,11 +363,13 @@ export const toggleHouseholdStaple = async (householdId: string, ingredientId: s
         await prisma.householdStaple.delete({
             where: { id: existing.id }
         });
+        await logActivity(prisma, householdId, actorId, 'STAPLE_REMOVED', meta);
         return { added: false };
     } else {
         await prisma.householdStaple.create({
             data: { householdId, ingredientId }
         });
+        await logActivity(prisma, householdId, actorId, 'STAPLE_ADDED', meta);
         return { added: true };
     }
 };

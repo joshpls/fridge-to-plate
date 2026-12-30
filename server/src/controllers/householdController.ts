@@ -14,6 +14,23 @@ export const getHousehold = async (req: AuthRequest, res: Response) => {
     }
 };
 
+export const getMyHouseholds = async (req: AuthRequest, res: Response) => {
+    try {
+        const households = await householdService.getMyHouseholds(req.user!.id);
+        return sendSuccess(res, households, "Households retrieved successfully");
+    } catch (err: any) { return sendError(res, err.message, 500); }
+};
+
+export const createHousehold = async (req: AuthRequest, res: Response) => {
+    try {
+        const { name } = req.body;
+        const household = await householdService.createHousehold(req.user!.id, name);
+        return sendSuccess(res, household, 'Household created successfully', 201);
+    } catch (err: any) {
+        return sendError(res, err.message, 400);
+    }
+};
+
 export const toggleMemberRole = async (req: AuthRequest, res: Response) => {
     try {
         const { targetUserId } = req.body;
@@ -32,7 +49,7 @@ export const inviteMember = async (req: AuthRequest, res: Response) => {
             return sendError(res, "Recipient email is required.", 400);
         }
 
-        const invite = await householdService.createInvite(householdId, email);
+        const invite = await householdService.createInvite(householdId, email, req.user!.id);
         const inviteLink = `${process.env.CLIENT_URL || 'http://localhost:5173'}/join/${invite.token}`;
         
         return sendSuccess(res, { inviteLink }, "Invite link generated successfully.");
@@ -124,9 +141,19 @@ export const toggleStaple = async (req: AuthRequest, res: Response) => {
         const { ingredientId } = req.body;
         if (!ingredientId) return sendError(res, "Ingredient ID is required", 400);
 
-        const result = await householdService.toggleHouseholdStaple(req.user!.activeHouseholdId, ingredientId);
+        const result = await householdService.toggleHouseholdStaple(req.user!.activeHouseholdId, ingredientId, req.user!.id);
         return sendSuccess(res, result, "Staple toggled successfully");
     } catch (err: any) { 
         return sendError(res, err.message, 400); 
+    }
+};
+
+export const getActivity = async (req: AuthRequest, res: Response) => {
+    try {
+        const limit = req.query.limit ? Number(req.query.limit) : 30;
+        const activity = await householdService.getHouseholdActivity(req.user!.activeHouseholdId, limit);
+        return sendSuccess(res, activity, 'Household activity retrieved');
+    } catch (err: any) {
+        return sendError(res, err.message, 400);
     }
 };

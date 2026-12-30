@@ -1,6 +1,7 @@
 import express from 'express';
 import { requireAuth, requireAdmin, requireTrusted } from '../middleware/authMiddleware.js';
-import { getMatches, getFavorites, handleToggleFavorite, createRecipe, updateRecipe, getRecipeDetail, getCategories, getTags, getTaxonomy, deleteRecipe, createComment, getAuthoredRecipes, deleteUserComment, createIngredient} from '../controllers/recipeController.js';
+import { handleReviewUpload } from '../middleware/handleUpload.js';
+import { getMatches, getFavorites, handleToggleFavorite, createRecipe, updateRecipe, updateRecipeVisibility, getRecipeDetail, getCategories, getTags, getTaxonomy, deleteRecipe, createComment, getAuthoredRecipes, deleteUserComment, createIngredient} from '../controllers/recipeController.js';
 
 const router = express.Router();
 
@@ -21,9 +22,10 @@ router.get('/:slug', getRecipeDetail);
 router.post('/', requireAuth, createRecipe);
 router.post('/ingredients', requireAuth, requireTrusted, createIngredient);
 router.post('/:slug/favorite', requireAuth, handleToggleFavorite);
-router.post('/:id/comments', requireAuth, createComment);
+router.post('/:id/comments', requireAuth, handleReviewUpload, createComment);
 router.delete('/comments/:commentId', requireAuth, deleteUserComment);
 router.put('/:id', requireAuth, updateRecipe);
+router.patch('/:id/visibility', requireAuth, updateRecipeVisibility);
 router.delete('/:id', requireAuth, deleteRecipe);
 
 export default router;

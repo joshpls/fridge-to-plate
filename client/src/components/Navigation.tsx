@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { storageService } from '../services/storageService';
 import { useAuth } from '../context/AuthContext';
 import { getDisplayName } from '../utils/userUtils';
 import { API_BASE } from '../utils/apiConfig';
@@ -21,9 +20,10 @@ export const Navigation = () => {
     const fetchAllCounts = async () => {
         try {
             if (isAuthenticated && user?.id) {
-                const [pantryData, inviteRes] = await Promise.all([
+                const [pantryData, inviteRes, shoppingRes] = await Promise.all([
                     pantryService.getPantry(),
-                    fetchWithAuth(`${API_BASE}/household/invites/me`)
+                    fetchWithAuth(`${API_BASE}/household/invites/me`),
+                    fetchWithAuth(`${API_BASE}/shopping`)
                 ]);
 
                 if (Array.isArray(pantryData)) {
@@ -35,8 +35,11 @@ export const Navigation = () => {
                     setInviteCount(iResult.data?.length || 0);
                 }
 
-                const sList = storageService.shopping.get();
-                setShoppingCount(sList.filter(i => !i.bought).length);
+                if (shoppingRes.ok) {
+                    const sResult = await shoppingRes.json();
+                    const sList = sResult.data || [];
+                    setShoppingCount(sList.filter((i: any) => !i.bought).length);
+                }
             }
         } catch (err) {
             console.error("Failed to refresh counts", err);
@@ -74,10 +77,10 @@ export const Navigation = () => {
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') navigate('/profile');
+                        if (e.key === 'Enter' || e.key === ' ') navigate('/household');
                     }}
                     className="bg-orange-500 text-white px-4 py-2.5 text-center text-sm font-bold flex items-center justify-center gap-2 cursor-pointer hover:bg-orange-600 transition-colors z-[60] relative"
-                    onClick={() => navigate('/profile')}
+                    onClick={() => navigate('/household')}
                 >
                     <BellRing size={16} className="animate-bounce shrink-0" />
                     <span>
@@ -114,8 +117,8 @@ export const Navigation = () => {
                                     )}
                                 </Link>
 
-                                <Link to="/recipe/add" className={`text-sm font-bold transition-colors whitespace-nowrap ${isActive('/recipe/add') ? 'text-orange-600' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}`}>
-                                    Add Recipe
+                                <Link to="/household" className={`text-sm font-bold transition-colors whitespace-nowrap ${isActive('/household') ? 'text-orange-600' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}`}>
+                                    Household
                                 </Link>
 
                                 {isAdmin && (
@@ -210,8 +213,8 @@ export const Navigation = () => {
                                         )}
                                     </Link>
 
-                                    <Link to="/recipe/add" className={`text-base font-bold ${isActive('/recipe/add') ? 'text-orange-600 dark:text-orange-500' : 'text-gray-800 dark:text-gray-200'}`}>
-                                        Add Recipe
+                                    <Link to="/household" className={`text-base font-bold ${isActive('/household') ? 'text-orange-600 dark:text-orange-500' : 'text-gray-800 dark:text-gray-200'}`}>
+                                        Household
                                     </Link>
 
                                     <Link to="/shopping-list" className={`flex justify-between items-center text-base font-bold ${isActive('/shopping-list') ? 'text-orange-600 dark:text-orange-500' : 'text-gray-800 dark:text-gray-200'}`}>

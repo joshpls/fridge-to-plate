@@ -36,7 +36,7 @@ import { storageService } from '../services/storageService';
 const AddRecipe = () => {
     const navigate = useNavigate();
     const { slug } = useParams<{ slug: string }>();
-    const { user, canAddIngredients } = useAuth();
+    const { user, canAddIngredients, isTrusted } = useAuth();
     const userId = user?.id;
     const [formData, setFormData] = useState<RecipeFormData>(initialRecipe);
     const [instructionItems, setInstructionItems] = useState<InstructionItem[]>([
@@ -647,6 +647,7 @@ const AddRecipe = () => {
         <RecipeImporter
           taxonomy={taxonomy}
           onImport={handleAutoPopulateImport}
+          canCopyDiagnostics={isTrusted}
         />
 
         <div className="sticky top-16 scroll-mt-24 pt-4 pb-4 mb-6 sm:mb-8 z-[55] bg-white/95 dark:bg-gray-950/95 backdrop-blur-md border-b border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3 sm:gap-4">

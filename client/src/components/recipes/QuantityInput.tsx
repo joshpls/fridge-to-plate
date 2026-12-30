@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { isValidQuantityInput } from '../../utils/recipeUtils';
 
 interface QuantityInputProps {
     value: string | number;
@@ -31,11 +32,32 @@ export const QuantityInput = ({
         if (allowedControls.includes(e.key) || e.ctrlKey || e.metaKey) return;
         if (/^[0-9]$/.test(e.key)) return;
 
-        // ALLOW SPACES for mixed numbers!
-        if (e.key === ' ' && !displayValue.includes(' ') && displayValue.length > 0) return;
+        const hasDot = displayValue.includes('.');
+        const hasSlash = displayValue.includes('/');
+        const hasSpace = displayValue.includes(' ');
 
-        const hasSeparator = displayValue.includes('.') || displayValue.includes('/');
-        if ((e.key === '.' || e.key === '/') && !hasSeparator && displayValue.length > 0) return;
+        // Allow a leading '.' (e.g. ".5") and a '.' after an integer,
+        // but only one '.' and never alongside a '/' or space.
+        if (e.key === '.') {
+            if (!hasDot && !hasSlash && !hasSpace) return;
+            e.preventDefault();
+            return;
+        }
+
+        // Allow '/' for fractions ("1/2") once a digit exists, but only one
+        // '/' and never alongside a '.' (decimals) or space (mixed numbers).
+        if (e.key === '/') {
+            if (!hasSlash && !hasDot && !hasSpace && /\d/.test(displayValue)) return;
+            e.preventDefault();
+            return;
+        }
+
+        // ALLOW SPACES for mixed numbers! (e.g. "1 1/2")
+        if (e.key === ' ') {
+            if (!hasSpace && !hasDot && !hasSlash && /^\d/.test(displayValue)) return;
+            e.preventDefault();
+            return;
+        }
 
         e.preventDefault();
     };
@@ -43,8 +65,7 @@ export const QuantityInput = ({
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const val = e.target.value;
 
-        // Updated Regex: Allows an optional space inside the string
-        if (val === '' || /^[0-9]*\s?[0-9]*[./]?[0-9]*$/.test(val)) {
+        if (isValidQuantityInput(val)) {
             setDisplayValue(val);
             onChange(val);
         }
@@ -53,7 +74,8 @@ export const QuantityInput = ({
     return (
         <input
             type="text"
-            inputMode="decimal"
+            // 'decimal' hides the '/' key on mobile keyboards; 'text' keeps it reachable.
+            inputMode="text"
             value={displayValue}
             onKeyDown={handleKeyDown}
             onChange={handleChange}
@@ -62,6 +84,9 @@ export const QuantityInput = ({
             disabled={disabled}
             required={required}
             autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             autoFocus={autoFocus}
         />
     );
