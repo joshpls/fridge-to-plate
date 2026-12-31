@@ -95,6 +95,10 @@ const IRREGULAR_UNIT_FORMS: Record<string, string[]> = {
   can: ['can', 'cans'],
   stalk: ['stalk', 'stalks'],
   sprig: ['sprig', 'sprigs'],
+  tbsp: ['tbsp', 'tbsps', 'tblsp', 'tblsps'],
+  tsp: ['tsp', 'tsps'],
+  lb: ['lb', 'lbs', 'pound', 'pounds'],
+  pound: ['pound', 'pounds', 'lb', 'lbs'],
 };
 
 const STOP_QUALIFIERS = new Set([
@@ -116,6 +120,9 @@ const STOP_QUALIFIERS = new Set([
   'whole',
 ]);
 
+const SECTION_NOUN_TAIL_RE =
+  /\b(batter|topping|crumb|streusel|glaze|frosting|icing|filling|sauce|crust|dough|marinade|assembly|prep|finish|finishing)\b$/i;
+
 function escapeRegex(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -123,16 +130,16 @@ function escapeRegex(input: string): string {
 export function normalizeFractions(text: string): string {
   let out = text;
   for (const [glyph, ascii] of Object.entries(UNICODE_FRACTIONS)) {
-    // Turn "1½" into "1 1/2" so qtyRegex captures the whole mixed number
     out = out.replace(new RegExp(`(\\d)\\s*${escapeRegex(glyph)}`, 'g'), `$1 ${ascii}`);
     out = out.replace(new RegExp(escapeRegex(glyph), 'g'), ascii);
   }
   return out;
 }
 
-function buildUnitForms(unit: TaxonomyUnit): string[] {
+function buildUnitMatcher(unit: TaxonomyUnit): { regex: RegExp; maxLen: number } | null {
   const rawForms = new Set<string>();
   const regexForms = new Set<string>();
+  let maxLen = 0;
 
   const add = (val?: string | null) => {
     if (!val) return;
@@ -153,6 +160,7 @@ function buildUnitForms(unit: TaxonomyUnit): string[] {
     if (abbr) {
       rawForms.add(abbr);
       regexForms.add(`${escapeRegex(abbr)}\\.`);
+      maxLen = Math.max(maxLen, abbr.length + 1);
     }
   } else {
     add(unit.abbreviation);
@@ -162,9 +170,19 @@ function buildUnitForms(unit: TaxonomyUnit): string[] {
 
   for (const form of rawForms) {
     regexForms.add(escapeRegex(form));
+    maxLen = Math.max(maxLen, form.length);
   }
 
-  return [...regexForms].sort((a, b) => b.length - a.length);
+  if (regexForms.size === 0) return null;
+
+  const sortedAlternation = [...regexForms]
+    .sort((a, b) => b.length - a.length)
+    .join('|');
+
+  return {
+    regex: new RegExp(`^(?:${sortedAlternation})(?=\\s|$)`, 'i'),
+    maxLen,
+  };
 }
 
 function tokenize(text: string): string[] {
@@ -188,7 +206,7 @@ function matchIngredient(
     if (ing.aliases?.some((a) => a.toLowerCase() === norm)) return ing;
   }
 
-  // 2. Token-overlap + length-weighted fallback (avoids blind 2-way includes)
+  // 2. Token-overlap + length-weighted fallback
   const candTokens = new Set(tokenize(norm));
   if (candTokens.size === 0) return null;
 
@@ -219,6 +237,36 @@ function matchIngredient(
   }
 
   return best?.ing ?? null;
+}
+
+function isIngredientSubHeader(line: string): boolean {
+  if (line.endsWith(':')) return true;
+  if (/^(For\s+(?:the\b|[a-z]+ing\b)|Topping|Base|Sauce|Filling|Dressing|For pasta)/i.test(line)) {
+    return true;
+  }
+  return (
+    !/^\d|^[•\-*]/.test(line) &&
+    SECTION_NOUN_TAIL_RE.test(line) &&
+    line.split(/\s+/).length <= 6
+  );
+}
+
+function parseInstructionHeader(line: string): string | null {
+  const trimmed = line.replace(/^[\s•\-*]+/, '').trim();
+  if (/^###\s+/.test(trimmed)) {
+    return trimmed.replace(/^###\s+/, '').trim();
+  }
+  if (/^\d+[.)]\s/.test(trimmed)) {
+    return null;
+  }
+  if (
+    trimmed.endsWith(':') ||
+    /^(For\s+(?:the\b|[a-z]+ing\b)|Step\s+\d+\s*:)/i.test(trimmed) ||
+    (SECTION_NOUN_TAIL_RE.test(trimmed) && trimmed.split(/\s+/).length <= 6 && !/[.!?]$/.test(trimmed))
+  ) {
+    return trimmed.replace(/:$/, '').trim();
+  }
+  return null;
 }
 
 export function parseRecipeText(pasteText: string, taxonomy: Taxonomy): ParsedRecipeResult {
@@ -316,10 +364,13 @@ export function parseRecipeText(pasteText: string, taxonomy: Taxonomy): ParsedRe
     omega6: '',
   };
 
-  const unitsWithForms = [...(taxonomy?.units || [])]
-    .map((u) => ({ unit: u, forms: buildUnitForms(u) }))
-    .filter((entry) => entry.forms.length > 0)
-    .sort((a, b) => (b.forms[0]?.length ?? 0) - (a.forms[0]?.length ?? 0));
+  const compiledUnits = (taxonomy?.units || [])
+    .map((unit) => {
+      const matcher = buildUnitMatcher(unit);
+      return matcher ? { unit, ...matcher } : null;
+    })
+    .filter((entry): entry is { unit: TaxonomyUnit; regex: RegExp; maxLen: number } => Boolean(entry))
+    .sort((a, b) => b.maxLen - a.maxLen);
 
   const parsedInstructions: string[] = [];
   const parsedNotes: string[] = [];
@@ -353,36 +404,31 @@ export function parseRecipeText(pasteText: string, taxonomy: Taxonomy): ParsedRe
     if (currentMode === 'INGREDIENTS') {
       if (line.toLowerCase() === 'scale') continue;
 
-      const isSubHeader =
-        line.endsWith(':') ||
-        /^(For the|Topping|Base|Sauce|Filling|Dressing|For pasta)/i.test(line) ||
-        (!/^\d|^[•\-*]/.test(line) &&
-          /\b(batter|topping|crumb|streusel|glaze|frosting|icing|filling|sauce|crust|dough)\b$/i.test(
-            line
-          ) &&
-          line.split(/\s+/).length <= 4);
-
-      if (isSubHeader) {
+      if (isIngredientSubHeader(line)) {
         currentSection = line.replace(/:$/, '').trim();
         continue;
       }
 
-      const cleanLine = line
+      const strippedPrefix = line
         .replace(/^[\s•\-\d\.]+\.\s+/, '')
         .replace(/^[\s•\-\*]+/, '')
+        .trim();
+
+      const hadMetricImperialSlash = /^\d+(?:\.\d+)?\s*(?:g|kg|ml|l)\s*\/\s*/i.test(strippedPrefix);
+      const cleanLine = strippedPrefix
+        .replace(/^\d+(?:\.\d+)?\s*(?:g|kg|ml|l)\s*\/\s*/i, '')
         .trim();
 
       const qtyMatch = cleanLine.match(
         /^((?:\d+\s+\d+\/\d+|\d+\/\d+|\d+\.\d+|\d+(?:\s*-\s*\d+)?))\s*(.*)/i
       );
-      const hasExplicitAmount = Boolean(qtyMatch);
+      const hasExplicitAmount = Boolean(qtyMatch) || hadMetricImperialSlash;
       const amount = qtyMatch ? qtyMatch[1].trim() : '';
       let restOfLine = qtyMatch ? qtyMatch[2].trim() : cleanLine;
+      restOfLine = restOfLine.replace(/^(?:about|approx\.?|approximately)\s+/i, '').trim();
 
       let matchedUnit: TaxonomyUnit | null = null;
-      for (const { unit, forms } of unitsWithForms) {
-        const pattern = forms.join('|');
-        const regex = new RegExp(`^(?:${pattern})(?=\\s|$)`, 'i');
+      for (const { unit, regex } of compiledUnits) {
         if (regex.test(restOfLine)) {
           matchedUnit = unit;
           restOfLine = restOfLine.replace(regex, '').trim();
@@ -400,7 +446,6 @@ export function parseRecipeText(pasteText: string, taxonomy: Taxonomy): ParsedRe
         ? matchIngredient(candidateName, taxonomy.ingredients)
         : null;
 
-      // Strip parenthetical prep notes before checking modifiers to reduce false positives
       const modifierSearchText = cleanLine.replace(/\([^)]+\)/g, ' ');
       const matchedModifier = taxonomy?.modifiers?.find((m) => {
         const modName = m.name?.trim();
@@ -427,8 +472,19 @@ export function parseRecipeText(pasteText: string, taxonomy: Taxonomy): ParsedRe
         skipped.push({ section: currentSection, line });
       }
     } else if (currentMode === 'INSTRUCTIONS') {
+      if (/^(notes|nutrition)/i.test(line)) {
+        currentMode = 'NONE';
+        continue;
+      }
+
+      const headerTitle = parseInstructionHeader(line);
+      if (headerTitle) {
+        parsedInstructions.push(`### ${headerTitle}`);
+        continue;
+      }
+
       const cleanIns = line.replace(/^\d+[\.\s\-]+/, '').trim();
-      if (cleanIns && cleanIns.length > 5 && !/^(notes|nutrition)/i.test(cleanIns)) {
+      if (cleanIns && cleanIns.length > 5) {
         parsedInstructions.push(cleanIns);
       }
     } else if (currentMode === 'NOTES') {
@@ -449,7 +505,7 @@ export function parseRecipeText(pasteText: string, taxonomy: Taxonomy): ParsedRe
     sourceUrl,
     method,
     categoryId,
-    instructions: parsedInstructions.join('\n\n'),
+    instructions: parsedInstructions.join('\n'),
     notes: parsedNotes.join('\n\n'),
     ingredients,
     skipped,

@@ -579,7 +579,12 @@ const AddRecipe = () => {
             }));
         }
         if (parsedData.instructions) {
-            setInstructionItems(rehydrateInstructions(parsedData.instructions));
+          const hydrated = rehydrateInstructions(parsedData.instructions);
+          setInstructionItems(hydrated);
+          setFormData((prev: RecipeFormData) => ({
+            ...prev,
+            instructions: dehydrateInstructions(hydrated),
+          }));
         }
     };
 
