@@ -1,0 +1,356 @@
+{
+  "stats": {
+    "totalRecipes": 27,
+    "missingTitle": 0,
+    "missingPrep": 5,
+    "missingCook": 6,
+    "missingServings": 2,
+    "missingCalories": 14,
+    "totalIngredientLines": 453,
+    "matchedIngredients": 364,
+    "unmappedIngredients": 89,
+    "missingUnits": 49
+  },
+  "ingredientHitRate": 80.35,
+  "topUnmappedIngredients": [
+    [
+      "for serving",
+      2
+    ],
+    [
+      "reserved chicken stock",
+      2
+    ],
+    [
+      "for making the sauce",
+      2
+    ],
+    [
+      "for frying and finishing",
+      2
+    ],
+    [
+      "of thirteen-spice powder",
+      2
+    ],
+    [
+      "dry lasagna noodles",
+      2
+    ],
+    [
+      "bulk italian sausage",
+      2
+    ],
+    [
+      "½ cup finely grated parmigiano-reggiano cheese",
+      2
+    ],
+    [
+      "mini chocolate chips",
+      2
+    ],
+    [
+      "eggplant top trimmed and cut in half",
+      1
+    ],
+    [
+      "carrot ends trimmed and cut in 1” pieces",
+      1
+    ],
+    [
+      "vegetables",
+      1
+    ],
+    [
+      "½ cup  dry white wine",
+      1
+    ],
+    [
+      "½ tablespoons  white miso",
+      1
+    ],
+    [
+      "store-bought fried onions",
+      1
+    ],
+    [
+      "flaxseed meal",
+      1
+    ],
+    [
+      "¼ cup  molasses",
+      1
+    ],
+    [
+      "¾ teaspoon cardamom seeds",
+      1
+    ],
+    [
+      "cheese sauce",
+      1
+    ],
+    [
+      "yukon gold potatoes",
+      1
+    ],
+    [
+      "crispy topping",
+      1
+    ],
+    [
+      "impossible or beyond beef crumbles see notes for options",
+      1
+    ],
+    [
+      "dried red chili flakes",
+      1
+    ],
+    [
+      "other bowl ingredients - use what you like!",
+      1
+    ],
+    [
+      "recommend toppings",
+      1
+    ],
+    [
+      "vegan shredded cheese i used violife shreds",
+      1
+    ],
+    [
+      "optional toppings",
+      1
+    ],
+    [
+      "homemade or store-bought low-sodium chicken stock",
+      1
+    ],
+    [
+      "assorted bone-in",
+      1
+    ],
+    [
+      "bay leaf",
+      1
+    ],
+    [
+      "dry white wine",
+      1
+    ],
+    [
+      "drained and diced pimento peppers",
+      1
+    ],
+    [
+      "poached chicken",
+      1
+    ],
+    [
+      "scotch bonnet pepper",
+      1
+    ],
+    [
+      "white cane vinegar",
+      1
+    ],
+    [
+      "scotch bonnet pepper sauce",
+      1
+    ],
+    [
+      "for marinading and coating the chicken",
+      1
+    ],
+    [
+      "/ 1 pound chicken",
+      1
+    ],
+    [
+      "/ 1.5 tbsps chinese cooking wine",
+      1
+    ],
+    [
+      "/ ½ tsp ground white pepper",
+      1
+    ]
+  ],
+  "topMissingUnitTokens": [
+    [
+      "½",
+      17
+    ],
+    [
+      "egg",
+      3
+    ],
+    [
+      "and",
+      3
+    ],
+    [
+      "red",
+      2
+    ],
+    [
+      "slices",
+      2
+    ],
+    [
+      "(24-ounce)",
+      2
+    ],
+    [
+      "zucchini",
+      1
+    ],
+    [
+      "yellow",
+      1
+    ],
+    [
+      "roma",
+      1
+    ],
+    [
+      "head",
+      1
+    ],
+    [
+      "15",
+      1
+    ],
+    [
+      "¼",
+      1
+    ],
+    [
+      "¾",
+      1
+    ],
+    [
+      "to",
+      1
+    ],
+    [
+      "garlic",
+      1
+    ],
+    [
+      "chopped",
+      1
+    ],
+    [
+      "(4-pound;",
+      1
+    ],
+    [
+      "limes,",
+      1
+    ],
+    [
+      "⅜",
+      1
+    ],
+    [
+      "⅓",
+      1
+    ],
+    [
+      "inch",
+      1
+    ],
+    [
+      "scallions",
+      1
+    ],
+    [
+      "slice",
+      1
+    ],
+    [
+      "piece",
+      1
+    ],
+    [
+      "can",
+      1
+    ]
+  ],
+  "llmReviewSample": [
+    "1 small eggplant top trimmed and cut in half",
+    "1 large carrot ends trimmed and cut in 1” pieces",
+    "Vegetables",
+    "½ cup (120 mL) dry white wine (optional but recommended, see Note 3 for sub)",
+    "1 ½ tablespoons (30g) white miso",
+    "2 cups (125g) store-bought fried onions (see Note 5)",
+    "1 tablespoon (7g) flaxseed meal",
+    "¼ cup (78g) molasses (avoid blackstrap molasses, see Note 2)",
+    "¾ teaspoon cardamom seeds (from green cardamom pods, see Note 3 for sub)",
+    "For serving",
+    "Cheese Sauce",
+    "8 oz (227g) Yukon gold potatoes (see Note 1)",
+    "Crispy Topping",
+    "12 ounces Impossible or Beyond beef crumbles See Notes for options",
+    "1/2 teaspoon dried red chili flakes, or more to taste",
+    "For serving",
+    "Other Bowl Ingredients - Use what you like!",
+    "Recommend toppings",
+    "Vegan Shredded Cheese I used Violife shreds",
+    "Optional toppings",
+    "2 quarts (1.9 L) homemade or store-bought low-sodium chicken stock",
+    "4 1/2 pounds (2 kg) assorted bone-in, skin-on chicken legs, thighs, and breasts",
+    "1 bay leaf",
+    "1/4 cup (55 ml) reserved chicken stock, cooled",
+    "1/2 cup (115 ml) dry white wine",
+    "1 quart (900 ml) reserved chicken stock",
+    "3 ounces drained and diced pimento peppers (1/2 cup; 85 g), or more to taste (see note)",
+    "28 ounces poached chicken, from above (4 cups, shredded; 795 g), or more to taste",
+    "1 Scotch bonnet pepper, stems removed",
+    "1 1/2 tablespoons (22 ml) white cane vinegar, such a Grace Brand, or distilled white vinegar",
+    "Scotch bonnet pepper sauce, such as Walkerswood, Busha Browne, Spur Tree, or Grace brands",
+    "For marinading and coating the chicken",
+    "454 g / 1 pound chicken",
+    "21 g / 1.5 Tbsps Chinese cooking wine",
+    "For making the sauce",
+    "1.2 g / ½ tsp ground white pepper",
+    "For frying and finishing",
+    "330 g / 1.5 cup oil for frying",
+    "4 g / about 8 red dried chilies, cut a few open",
+    "2 big pieces of de-boned chicken leg about 500 grams / 1.1lb",
+    "A few shakes of 5 spice powder",
+    "1.5 tsp of Chinese cooking wine",
+    "1/2 tbsp of Chinese cooking wine Amazon Link - https://amzn.to/3bDdo7y",
+    "2-3 tbsp of oil",
+    "85 g 3 oz of carrot",
+    "100 g 3.5 oz of shiitake mushroom",
+    "100 g 3.5 oz of white button mushroom",
+    "2 tsp of thirteen-spice powder",
+    "2 tsp of thirteen-spice powder",
+    "3 cups of oil for deep frying",
+    "1 tbsp of white pepper",
+    "1/4 cup harissa chili paste",
+    "Hot cooked rice",
+    "Sliced green onion and sesame seeds, for garnish",
+    "1/2 cup slivered almonds (2 1/4 ounces; 64 g)",
+    "8 ounces dry lasagna noodles",
+    "6 ounces bulk Italian sausage, or 1 Italian sausage link, casing removed",
+    "½ cup finely grated Parmigiano-Reggiano cheese",
+    "For marinating the beef",
+    "454g / 1 pound beef",
+    "28g / 2 Tbsps Chinese cooking wine",
+    "For making the sauce",
+    "For frying and finishing",
+    "220g / 1 cup oil",
+    "3.6g / 2 tsps chili flakes",
+    "Marinate the chicken",
+    "1 lb chicken thigh cut into 1.5 inches cubes",
+    "0.5 tbsp of starch add it to the marinade",
+    "The sauce",
+    "1 tbsp of vinegar",
+    "2 pieces red fermented bean curd or 1.5 tbsp miso paste",
+    "½ teaspoon five-spice powder",
+    "For cooking the beef the first time",
+    "1.5g / 3 dried red chilies",
+    "For cooking the beef the second time"
+  ]
+}
